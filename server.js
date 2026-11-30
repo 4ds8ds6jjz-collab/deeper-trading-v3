@@ -1822,7 +1822,7 @@ function registerSignal(
     mode,
     ...decision,
     createdAt: now(),
-    expiresAt: now() + TIMEFRAMES[interval] * 24 * 1000,
+    expiresAt: now() + TIMEFRAMES[interval] * 24,
     candleTime,
     status: "ACTIVE"
   };
