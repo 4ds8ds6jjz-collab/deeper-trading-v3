@@ -612,23 +612,6 @@ function getValidationStatus(
   };
 }
 
-  const latest = validationCandles.at(-1);
-
-  const broken = direction === "SHORT"
-    ? latest.close > lastSwing.price
-    : latest.close < lastSwing.price;
-
-  return {
-    status: broken ? "STRUCTURE_BROKEN" : "STRUCTURE_INTACT",
-    valid: !broken,
-    referenceLevel: lastSwing.price,
-    validationClose: latest.close,
-    reason: broken
-      ? "Opposite structure break detected"
-      : "Structure remains intact"
-  };
-}
-
 function higherBias(candles) {
   if (candles.length < 50) {
     return "UNAVAILABLE";
