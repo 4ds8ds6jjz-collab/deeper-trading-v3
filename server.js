@@ -2000,8 +2000,7 @@ const independentStrategies =
     source: "Coinbase spot market",
     note: "Research output, not verified win probability"
   };
-}=
-
+}
 // ========================================
 // RULE-BASED STRATEGY BUILDER
 // ========================================
