@@ -33,7 +33,15 @@ const HIGHER_TIMEFRAMES = {
   "6h": "1d",
   "1d": "1d"
 };
-
+const VALIDATION_TIMEFRAMES = {
+  "1m": "1m",
+  "5m": "1m",
+  "15m": "5m",
+  "1h": "5m",
+  "4h": "15m",
+  "6h": "15m",
+  "1d": "1h"
+};
 const CONFIG = {
   riskPerTrade: 0.01,
   feeRate: 0.0005,
@@ -514,6 +522,111 @@ function findFVG(candles) {
   }
 
   return gaps.slice(-5);
+}
+function getValidationStatus(
+  setupCandles,
+  validationCandles,
+  direction
+) {
+  if (
+    !Array.isArray(setupCandles) ||
+    !Array.isArray(validationCandles) ||
+    setupCandles.length < 20 ||
+    validationCandles.length < 20
+  ) {
+    return {
+      status: "INSUFFICIENT_DATA",
+      valid: false,
+      reason: "Insufficient validation candles"
+    };
+  }
+
+  const swings = findSwings(
+    validationCandles.slice(0, -2),
+    2
+  );
+
+  const latest = validationCandles.at(-1);
+  const previous = validationCandles.at(-2);
+
+  if (direction === "LONG") {
+    const lastLow = swings.lows.at(-1);
+
+    if (!lastLow) {
+      return {
+        status: "NO_STRUCTURE",
+        valid: false,
+        reason: "No confirmed validation swing low"
+      };
+    }
+
+    const broken =
+      previous.close >= lastLow.price &&
+      latest.close < lastLow.price;
+
+    return {
+      status: broken
+        ? "STRUCTURE_BROKEN"
+        : "STRUCTURE_INTACT",
+      valid: !broken,
+      referenceLevel: lastLow.price,
+      validationClose: latest.close,
+      reason: broken
+        ? "Confirmed bearish structure break"
+        : "Bullish structure remains intact"
+    };
+  }
+
+  if (direction === "SHORT") {
+    const lastHigh = swings.highs.at(-1);
+
+    if (!lastHigh) {
+      return {
+        status: "NO_STRUCTURE",
+        valid: false,
+        reason: "No confirmed validation swing high"
+      };
+    }
+
+    const broken =
+      previous.close <= lastHigh.price &&
+      latest.close > lastHigh.price;
+
+    return {
+      status: broken
+        ? "STRUCTURE_BROKEN"
+        : "STRUCTURE_INTACT",
+      valid: !broken,
+      referenceLevel: lastHigh.price,
+      validationClose: latest.close,
+      reason: broken
+        ? "Confirmed bullish structure break"
+        : "Bearish structure remains intact"
+    };
+  }
+
+  return {
+    status: "INVALID_DIRECTION",
+    valid: false,
+    reason: "Unknown signal direction"
+  };
+}
+
+  const latest = validationCandles.at(-1);
+
+  const broken = direction === "SHORT"
+    ? latest.close > lastSwing.price
+    : latest.close < lastSwing.price;
+
+  return {
+    status: broken ? "STRUCTURE_BROKEN" : "STRUCTURE_INTACT",
+    valid: !broken,
+    referenceLevel: lastSwing.price,
+    validationClose: latest.close,
+    reason: broken
+      ? "Opposite structure break detected"
+      : "Structure remains intact"
+  };
 }
 
 function higherBias(candles) {
@@ -1715,7 +1828,7 @@ async function sendTelegram(message) {
 }
 
 
-function gradeSignal(signal, candles, livePrice, technical) {
+async function gradeSignal(signal, candles, livePrice, technical) {
   if (signal.status !== "ACTIVE") {
     return signal;
   }
@@ -1775,34 +1888,46 @@ function gradeSignal(signal, candles, livePrice, technical) {
     }
   }
 
-  // Invalidate when confirmed opposite BOS / CHOCH appears.
-  if (technical) {
-    const oppositeStructureBreak = isLong
-      ? technical.bearishBOS || technical.bearishCHOCH
-      : technical.bullishBOS || technical.bullishCHOCH;
+    // Validate structure on the designated lower timeframe.
+  try {
+    const validationInterval =
+      VALIDATION_TIMEFRAMES[signal.interval] ||
+      signal.interval;
 
-    if (oppositeStructureBreak) {
-      signal.status = "INVALIDATED";
-      signal.closedAt = now();
-      signal.invalidationReason = isLong
-        ? "Opposite bearish BOS/CHOCH detected"
-        : "Opposite bullish BOS/CHOCH detected";
+    const validationCandles = await getCandles(
+      signal.symbol,
+      validationInterval,
+      250
+    );
 
-      return signal;
+    const latestValidation =
+      validationCandles.at(-1);
+
+    if (
+      latestValidation &&
+      latestValidation.time >= signal.createdAt
+    ) {
+      const validation = getValidationStatus(
+        candles,
+        validationCandles,
+        signal.direction
+      );
+
+      signal.validationTimeframe = validationInterval;
+      signal.validationStatus = validation.status;
+      signal.validationReferenceLevel =
+        validation.referenceLevel ?? null;
+
+      if (validation.status === "STRUCTURE_BROKEN") {
+        signal.status = "INVALIDATED";
+        signal.closedAt = now();
+        signal.invalidationReason = validation.reason;
+        return signal;
+      }
     }
+  } catch (error) {
+    // If validation data is unavailable, do not invalidate the signal.
   }
-
-  // Expire old signals.
-  if (now() >= signal.expiresAt) {
-    signal.status = "NO_RESULT";
-    signal.closedAt = now();
-  }
-
-  return signal;
-}
-
-
-  
 function registerSignal(
   symbol,
   interval,
@@ -1901,8 +2026,7 @@ const independentStrategies =
     ) {
       const previousStatus = signal.status;
 
-      gradeSignal(signal, candles, price, technical);
-
+      await gradeSignal(signal, candles, price, technical);
       if (signal.status !== previousStatus) {
         sendTelegram(
           `DTI ${symbol} ${interval}\n` +
