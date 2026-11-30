@@ -1822,7 +1822,7 @@ function registerSignal(
     mode,
     ...decision,
     createdAt: now(),
-    expiresAt: now() + TIMEFRAMES[interval] * 24,
+    expiresAt: now() + TIMEFRAMES[interval] * 24 * 1000,
     candleTime,
     status: "ACTIVE"
   };
@@ -2000,7 +2000,7 @@ const independentStrategies =
     source: "Coinbase spot market",
     note: "Research output, not verified win probability"
   };
-}
+}=
 
 // ========================================
 // RULE-BASED STRATEGY BUILDER
