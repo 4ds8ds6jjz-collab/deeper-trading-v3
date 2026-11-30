@@ -1143,31 +1143,67 @@ const fiveMinute = document.getElementById("confluence5m");
 const timeframeBox = document.getElementById("confluenceTimeframes");
 
 if (confluence) {
-  const long = confluence.long || {};
-  const short = confluence.short || {};
 
-  longCount.textContent = long.signalCount ?? 0;
-  shortCount.textContent = short.signalCount ?? 0;
+  const mtf = data.multiTimeframeAnalysis || {};
+  const timeframeOrder = ["1d", "4h", "1h", "15m", "5m"];
+
+  const longSignals = [];
+  const shortSignals = [];
+
+  for (const timeframe of timeframeOrder) {
+    const strategies = mtf[timeframe]?.strategies || [];
+
+    for (const strategy of strategies) {
+      const direction = String(strategy.direction || "").toUpperCase();
+
+      if (["LONG", "BUY"].includes(direction)) {
+        longSignals.push({ timeframe, strategy });
+      }
+
+      if (["SHORT", "SELL"].includes(direction)) {
+        shortSignals.push({ timeframe, strategy });
+      }
+    }
+  }
+
+  const longTimeframes = new Set(
+    longSignals.map(item => item.timeframe)
+  );
+
+  const shortTimeframes = new Set(
+    shortSignals.map(item => item.timeframe)
+  );
+
+  longCount.textContent = longSignals.length;
+  shortCount.textContent = shortSignals.length;
 
   longDetails.textContent =
-    `${long.strategyCount ?? 0} strategies · ${long.timeframeCount ?? 0} timeframes`;
+    `${longSignals.length} strategies · ${longTimeframes.size} timeframes`;
 
   shortDetails.textContent =
-    `${short.strategyCount ?? 0} strategies · ${short.timeframeCount ?? 0} timeframes`;
+    `${shortSignals.length} strategies · ${shortTimeframes.size} timeframes`;
 
-  dominant.textContent = confluence.dominant || "NONE";
+  const dominantDirection =
+    longSignals.length > shortSignals.length ? "LONG" :
+    shortSignals.length > longSignals.length ? "SHORT" :
+    "NONE";
+
+  dominant.textContent = dominantDirection;
+
   dominant.style.color =
-    confluence.dominant === "LONG" ? "#4ade80" :
-    confluence.dominant === "SHORT" ? "#fb7185" :
+    dominantDirection === "LONG" ? "#4ade80" :
+    dominantDirection === "SHORT" ? "#fb7185" :
     "#facc15";
 
-  conflict.textContent = confluence.conflict
-    ? "YES · Opposing signals"
-    : "NO";
+  conflict.textContent =
+    longSignals.length > 0 && shortSignals.length > 0
+      ? "YES · Opposing signals"
+      : "NO";
 
-  conflict.style.color = confluence.conflict
-    ? "#facc15"
-    : "#4ade80";
+  conflict.style.color =
+    longSignals.length > 0 && shortSignals.length > 0
+      ? "#facc15"
+      : "#4ade80";
 
   const fiveData = data.multiTimeframeAnalysis?.["5m"];
   const fiveStrategies = fiveData?.strategies || [];
@@ -1264,7 +1300,7 @@ const setupDetails = document.getElementById("setupDetails");
 const selectedPlan =
   ["BUY", "SELL"].includes(data.direction)
     ? data
-    : null;
+    : getPendingPlan(data);
 if (selectedPlan) {
   plansBox.style.display = "block";
 
