@@ -757,11 +757,69 @@ width: zoneWidth + "px",
 }
 // ADVANCED PENDING SETUP FILTER
 
-function getPendingPlan(data) {
+function updateTradeLines(data) {
+  if (!candleSeries) return;
 
-  if (analysisMode !== "BEST_SETUP") {
-    return null;
+  tradePriceLines.forEach(line => {
+    candleSeries.removePriceLine(line);
+  });
+
+  tradePriceLines = [];
+
+  const isConfirmed =
+    data &&
+    ["BUY", "SELL"].includes(data.direction);
+
+  if (!isConfirmed) {
+    activeTradeZone = null;
+
+    if (tradeZoneOverlay) {
+      tradeZoneOverlay.innerHTML = "";
+    }
+
+    return;
   }
+
+  const plan = data;
+
+  if (
+    plan.entry != null &&
+    plan.stopLoss != null &&
+    plan.takeProfit2 != null
+  ) {
+    drawTradeZones(plan);
+  } else {
+    activeTradeZone = null;
+
+    if (tradeZoneOverlay) {
+      tradeZoneOverlay.innerHTML = "";
+    }
+  }
+
+  const levels = [
+    { price: plan.entry, title: "ENTRY", color: "#38bdf8" },
+    { price: plan.stopLoss, title: "STOP LOSS", color: "#ef4444" },
+    { price: plan.takeProfit1, title: "TP1", color: "#22c55e" },
+    { price: plan.takeProfit2, title: "TP2", color: "#16a34a" }
+  ];
+
+  levels.forEach(level => {
+    const price = Number(level.price);
+
+    if (Number.isFinite(price) && price > 0) {
+      const line = candleSeries.createPriceLine({
+        price,
+        color: level.color,
+        lineWidth: 2,
+        lineStyle: 2,
+        axisLabelVisible: true,
+        title: level.title
+      });
+
+      tradePriceLines.push(line);
+    }
+  });
+}
 
   if (data.direction !== "WAIT") {
     return null;
@@ -1206,11 +1264,9 @@ const setupCondition = document.getElementById("setupCondition");
 const setupDetails = document.getElementById("setupDetails");
 
 const selectedPlan =
-  data.direction === "BUY" ||
-  data.direction === "SELL"
+  ["BUY", "SELL"].includes(data.direction)
     ? data
-    : getPendingPlan(data);
-
+    : null;
 if (selectedPlan) {
   plansBox.style.display = "block";
 
@@ -1253,14 +1309,8 @@ setupEntry.style.color = isPending
 
   
 setupCondition.textContent =
-  analysisMode === "TRADE_NOW" && !isPending
-    ? "⚡ Current market candidate · Entry " +
-      format(selectedPlan.entry) +
-      " · Signal quality: " +
-      (data.signalQuality || "UNCONFIRMED")
-    : "⏳ Confirmation pending: " +
-      (selectedPlan.condition || "Wait for price confirmation");
-
+  data.reason ||
+  "Technical signal detected. Verify risk before considering an entry.";
   
 setupDetails.innerHTML = `
   <p>📍 Entry: ${format(selectedPlan.entry)}</p>
