@@ -1987,8 +1987,14 @@ const independentStrategies =
     marketBias: technical.bias,
     activeSignal: activeSignal || null,
     potentialSetup: decision.direction === "WAIT"
-      ? decision.scenarios[0] || null
-      : null,
+  ? (
+      confluence.shortFactors.length > confluence.longFactors.length
+        ? decision.scenarios.find(s => s.direction === "SHORT") || null
+        : confluence.longFactors.length > confluence.shortFactors.length
+          ? decision.scenarios.find(s => s.direction === "LONG") || null
+          : null
+    )
+  : null,
     lanes: {
       technical,
       flow,
