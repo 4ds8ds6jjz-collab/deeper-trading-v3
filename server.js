@@ -1427,71 +1427,111 @@ async function buildMultiTimeframeAnalysis(symbol) {
   return analysis;
 }
 
-function buildConfluenceSummary(multiTimeframeAnalysis) {
-  const sides = {
-    LONG: [],
-    SHORT: []
-  };
+function buildConfluenceSummary(multiTimeframe) {
+  const longFactors = [];
+  const shortFactors = [];
 
-  for (const [timeframe, data] of Object.entries(
-    multiTimeframeAnalysis || {}
-  )) {
-    for (const signal of data.strategies || []) {
-      if (
-        signal.direction === "LONG" ||
-        signal.direction === "SHORT"
-      ) {
-        sides[signal.direction].push({
-          timeframe,
-          strategy: signal.strategy,
-          score: signal.score,
-          reason: signal.reason
-        });
-      }
+  const marketBiases = {};
+
+  for (const [timeframe, data] of Object.entries(multiTimeframe)) {
+    marketBiases[timeframe] =
+      data.status === "AVAILABLE"
+        ? data.marketBias
+        : "UNAVAILABLE";
+
+    if (data.status !== "AVAILABLE") continue;
+
+    if (data.marketBias === "BULLISH") {
+      longFactors.push(`${timeframe} bullish`);
+    }
+
+    if (data.marketBias === "BEARISH") {
+      shortFactors.push(`${timeframe} bearish`);
     }
   }
 
-  function summarize(signals) {
-    const strategies = [
-      ...new Set(signals.map(s => s.strategy))
-    ];
+  return {
+    longFactors,
+    shortFactors,
+    marketBiases
+  };
+}
+function multiTimeframeGate(confluence, interval, direction) {
+  const requiredTimeframes = {
+    "1m": ["1d", "4h", "1h"],
+    "5m": ["1d", "4h", "1h"],
+    "15m": ["1d", "4h", "1h"],
+    "1h": ["1d", "4h"],
+    "4h": ["1d"],
+    "6h": ["1d"],
+    "1d": []
+  };
 
-    const timeframes = [
-      ...new Set(signals.map(s => s.timeframe))
-    ];
+  const required = requiredTimeframes[interval] || [];
+  const biases = confluence?.marketBiases || {};
 
+  if (!required.length) {
+    return { allowed: true, reason: null };
+  }
+
+  const available = required
+    .map(timeframe => biases[timeframe])
+    .filter(bias =>
+      bias === "BULLISH" || bias === "BEARISH"
+    );
+
+  if (!available.length) {
     return {
-      signalCount: signals.length,
-      strategyCount: strategies.length,
-      timeframeCount: timeframes.length,
-      strategies,
-      timeframes,
-      signals
+      allowed: false,
+      reason: "Higher timeframe data unavailable"
     };
   }
 
-  const long = summarize(sides.LONG);
-  const short = summarize(sides.SHORT);
+  const hasBullish = available.includes("BULLISH");
+  const hasBearish = available.includes("BEARISH");
 
-  return {
-    long,
-    short,
-    conflict: long.signalCount > 0 && short.signalCount > 0,
-    dominant: long.signalCount > short.signalCount
-      ? "LONG"
-      : short.signalCount > long.signalCount
-        ? "SHORT"
-        : long.signalCount > 0
-          ? "BALANCED"
-          : "NONE"
-  };
+  if (hasBullish && hasBearish) {
+    return {
+      allowed: false,
+      reason: "Higher timeframe trend conflict"
+    };
+  }
+
+  if (direction === "LONG" && hasBearish) {
+    return {
+      allowed: false,
+      reason: "LONG blocked: higher timeframe bearish"
+    };
+  }
+
+  if (direction === "SHORT" && hasBullish) {
+    return {
+      allowed: false,
+      reason: "SHORT blocked: higher timeframe bullish"
+    };
+  }
+
+  const aligned = direction === "LONG"
+    ? hasBullish
+    : hasBearish;
+
+  if (!aligned) {
+    return {
+      allowed: false,
+      reason: "No aligned higher timeframe trend"
+    };
+  }
+
+  return { allowed: true, reason: null };
 }
 
 function decide(
   technical,
   flow,
   price,
-  mode
+  mode,
+  confluence = null,
+  interval = null
 ) {
   const scenarios = buildScenarios(
     technical,
@@ -1531,6 +1571,42 @@ function decide(
       if (opposed) {
         candidate.score -= 15;
       }
+    }
+  }
+
+    let mtfBlockedReason = null;
+
+  if (confluence && interval) {
+    const originalCandidateCount = candidates.length;
+
+    const eligibleCandidates = candidates.filter(
+      candidate => {
+        const gate = multiTimeframeGate(
+          confluence,
+          interval,
+          candidate.direction
+        );
+
+        if (!gate.allowed) {
+          mtfBlockedReason = gate.reason;
+        }
+
+        return gate.allowed;
+      }
+    );
+
+    candidates.splice(
+      0,
+      candidates.length,
+      ...eligibleCandidates
+    );
+
+    if (originalCandidateCount > 0 && candidates.length === 0) {
+      mtfBlockedReason =
+        mtfBlockedReason ||
+        "No candidate aligned with higher timeframe";
+    } else {
+      mtfBlockedReason = null;
     }
   }
 
@@ -1636,13 +1712,13 @@ async function sendTelegram(message) {
   }
 }
 
-function gradeSignal(signal, candles, livePrice) {
+
+function gradeSignal(signal, candles, livePrice, technical) {
   if (signal.status !== "ACTIVE") {
     return signal;
   }
 
   const isLong = signal.direction === "LONG";
-
   const duration = TIMEFRAMES[signal.interval];
 
   const eligible = candles.filter(
@@ -1651,6 +1727,7 @@ function gradeSignal(signal, candles, livePrice) {
       candle.time + duration <= now()
   );
 
+  // Check historical SL / TP first.
   for (const candle of eligible) {
     const stopHit = isLong
       ? candle.low <= signal.stopLoss
@@ -1666,26 +1743,55 @@ function gradeSignal(signal, candles, livePrice) {
         : "TARGET_HIT";
 
       signal.closedAt = candle.time + duration;
+      return signal;
+    }
+  }
+
+  // Validate live price.
+  const currentPrice = Number(livePrice);
+
+  const validLivePrice =
+    Number.isFinite(currentPrice) &&
+    currentPrice > 0;
+
+  if (validLivePrice) {
+    const stopHit = isLong
+      ? currentPrice <= signal.stopLoss
+      : currentPrice >= signal.stopLoss;
+
+    const targetHit = isLong
+      ? currentPrice >= signal.takeProfit2
+      : currentPrice <= signal.takeProfit2;
+
+    if (stopHit || targetHit) {
+      signal.status = stopHit
+        ? "STOP_HIT"
+        : "TARGET_HIT";
+
+      signal.closedAt = now();
+      return signal;
+    }
+  }
+
+  // Invalidate when confirmed opposite BOS / CHOCH appears.
+  if (technical) {
+    const oppositeStructureBreak = isLong
+      ? technical.bearishBOS || technical.bearishCHOCH
+      : technical.bullishBOS || technical.bullishCHOCH;
+
+    if (oppositeStructureBreak) {
+      signal.status = "INVALIDATED";
+      signal.closedAt = now();
+      signal.invalidationReason = isLong
+        ? "Opposite bearish BOS/CHOCH detected"
+        : "Opposite bullish BOS/CHOCH detected";
 
       return signal;
     }
   }
 
-  const stopHit = isLong
-    ? livePrice <= signal.stopLoss
-    : livePrice >= signal.stopLoss;
-
-  const targetHit = isLong
-    ? livePrice >= signal.takeProfit2
-    : livePrice <= signal.takeProfit2;
-
-  if (stopHit || targetHit) {
-    signal.status = stopHit
-      ? "STOP_HIT"
-      : "TARGET_HIT";
-
-    signal.closedAt = now();
-  } else if (now() >= signal.expiresAt) {
+  // Expire old signals.
+  if (now() >= signal.expiresAt) {
     signal.status = "NO_RESULT";
     signal.closedAt = now();
   }
@@ -1693,6 +1799,8 @@ function gradeSignal(signal, candles, livePrice) {
   return signal;
 }
 
+
+  
 function registerSignal(
   symbol,
   interval,
@@ -1791,7 +1899,7 @@ const independentStrategies =
     ) {
       const previousStatus = signal.status;
 
-      gradeSignal(signal, candles, price);
+      gradeSignal(signal, candles, price, technical);
 
       if (signal.status !== previousStatus) {
         sendTelegram(
@@ -1802,13 +1910,14 @@ const independentStrategies =
     }
   }
 
-  let decision = decide(
+    let decision = decide(
     technical,
     flow,
     price,
-    mode
+    mode,
+    confluence,
+    interval
   );
-
   let activeSignal = [...signals.values()].find(
     signal =>
       signal.symbol === symbol &&
@@ -1817,19 +1926,23 @@ const independentStrategies =
       signal.status === "ACTIVE"
   );
 
-  if (activeSignal) {
+    if (activeSignal) {
+    // Existing active signal takes priority.
+    // Do not display a conflicting fresh direction.
+
     decision = {
       ...decision,
       direction: activeSignal.direction,
       setupType: activeSignal.setupType,
+      score: activeSignal.score,
       entry: activeSignal.entry,
       stopLoss: activeSignal.stopLoss,
       takeProfit1: activeSignal.takeProfit1,
       takeProfit2: activeSignal.takeProfit2,
       riskReward: activeSignal.riskReward,
-      score: activeSignal.score,
-      reason: activeSignal.reason
+      reason: `Tracking existing ACTIVE ${activeSignal.direction} signal`
     };
+
   } else if (decision.direction !== "WAIT") {
     const signal = registerSignal(
       symbol,
