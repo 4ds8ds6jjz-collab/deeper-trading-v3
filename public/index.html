@@ -1050,9 +1050,7 @@ requestAnimationFrame(() => {
 });
 
 } catch (error) {
-    if (!candleChart) {
-      container.textContent = "Chart unavailable: " + error.message;
-    }
+    container.textContent = "Chart error: " + error.message;
     console.error("Chart error:", error);
   }
 }
