@@ -1145,12 +1145,12 @@ const timeframeBox = document.getElementById("confluenceTimeframes");
 if (confluence) {
 
   const mtf = data.multiTimeframeAnalysis || {};
-  const timeframeOrder = ["1d", "4h", "1h", "15m", "5m"];
+  const signalTimeframeOrder = ["1d", "4h", "1h", "15m", "5m"];
 
   const longSignals = [];
   const shortSignals = [];
 
-  for (const timeframe of timeframeOrder) {
+  for (const timeframe of signalTimeframeOrder) {
     const strategies = mtf[timeframe]?.strategies || [];
 
     for (const strategy of strategies) {
