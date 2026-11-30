@@ -1911,6 +1911,14 @@ async function gradeSignal(signal, candles, livePrice, technical) {
   } catch (error) {
     // If validation data is unavailable, do not invalidate the signal.
   }
+    // Expire old signals.
+  if (now() >= signal.expiresAt) {
+    signal.status = "NO_RESULT";
+    signal.closedAt = now();
+  }
+
+  return signal;
+}
 function registerSignal(
   symbol,
   interval,
