@@ -1625,7 +1625,9 @@ function decide(
   const threshold =
     mode === "BEST_SETUP" ? 80 : 70;
 
-  let reason = "No confirmed technical opportunity";
+ let reason =
+  mtfBlockedReason ||
+  "No confirmed technical opportunity";
 
   if (
     best &&
@@ -1980,9 +1982,11 @@ const independentStrategies =
     multiTimeframeAnalysis,
     confluence,
     signalConfidence: decision.score,
-    signalQuality: decision.direction === "WAIT"
-      ? "WAIT"
-      : "CANDIDATE",
+    signalQuality: activeSignal
+  ? "ACTIVE"
+  : decision.direction === "WAIT"
+    ? "WAIT"
+    : "CANDIDATE",
     marketStructure: technical.structure,
     marketBias: technical.bias,
     activeSignal: activeSignal || null,
