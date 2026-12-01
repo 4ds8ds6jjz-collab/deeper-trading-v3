@@ -2190,56 +2190,112 @@ async function monitorActiveSignals() {
             const approaching = distance <= 0.0015;
 
             if (reached && signal.entryAlertStatus !== "REACHED") {
-              signal.entryAlertStatus = "REACHED";
 
-              sendTelegram(
-                `🎯 DTI ENTRY REACHED\n` +
-                `${signal.symbol} | ${signal.interval}\n` +
-                `${signal.direction}\n` +
-                `Entry: ${entry}\n` +
-                `Current: ${currentPrice}`
-              ).catch(() => {});
+  signal.entryAlertStatus = "REACHED";
 
-            } else if (
-              missed &&
-              signal.entryAlertStatus !== "REACHED" &&
-              signal.entryAlertStatus !== "MISSED"
-            ) {
-              signal.entryAlertStatus = "MISSED";
+  queueBrowserAlert(
 
-              sendTelegram(
-                `⚠️ DTI ENTRY MISSED\n` +
-                `${signal.symbol} | ${signal.interval}\n` +
-                `${signal.direction}\n` +
-                `Entry: ${entry}\n` +
-                `Current: ${currentPrice}`
-              ).catch(() => {});
+    "🎯 DTI ENTRY REACHED",
 
-            } else if (
-              approaching &&
-              signal.entryAlertStatus === "WAITING"
-            ) {
-              signal.entryAlertStatus = "APPROACHING";
+    `${signal.symbol} | ${signal.interval} | ${signal.direction} | Entry: ${entry} | Current: ${currentPrice}`
 
-              sendTelegram(
-                `🔔 DTI ENTRY APPROACHING\n` +
-                `${signal.symbol} | ${signal.interval}\n` +
-                `${signal.direction}\n` +
-                `Entry: ${entry}\n` +
-                `Current: ${currentPrice}`
-              ).catch(() => {});
-            }
-          }
+  );
 
+  sendTelegram(
+
+    `🎯 DTI ENTRY REACHED\n` +
+
+    `${signal.symbol} | ${signal.interval}\n` +
+
+    `${signal.direction}\n` +
+
+    `Entry: ${entry}\n` +
+
+    `Current: ${currentPrice}`
+
+  ).catch(() => {});
+
+} else if (
+
+  missed &&
+
+  signal.entryAlertStatus !== "REACHED" &&
+
+  signal.entryAlertStatus !== "MISSED"
+
+) {
+
+  signal.entryAlertStatus = "MISSED";
+
+  queueBrowserAlert(
+
+    "⚠️ DTI ENTRY MISSED",
+
+    `${signal.symbol} | ${signal.interval} | ${signal.direction} | Entry: ${entry} | Current: ${currentPrice}`
+
+  );
+
+  sendTelegram(
+
+    `⚠️ DTI ENTRY MISSED\n` +
+
+    `${signal.symbol} | ${signal.interval}\n` +
+
+    `${signal.direction}\n` +
+
+    `Entry: ${entry}\n` +
+
+    `Current: ${currentPrice}`
+
+  ).catch(() => {});
+
+} else if (
+
+  approaching &&
+
+  signal.entryAlertStatus === "WAITING"
+
+) {
+
+  signal.entryAlertStatus = "APPROACHING";
+
+  queueBrowserAlert(
+
+    "🔔 DTI ENTRY APPROACHING",
+
+    `${signal.symbol} | ${signal.interval} | ${signal.direction} | Entry: ${entry} | Current: ${currentPrice}`
+
+  );
+
+  sendTelegram(
+
+    `🔔 DTI ENTRY APPROACHING\n` +
+
+    `${signal.symbol} | ${signal.interval}\n` +
+
+    `${signal.direction}\n` +
+
+    `Entry: ${entry}\n` +
+
+    `Current: ${currentPrice}`
+
+  ).catch(() => {});
+
+}
           await gradeSignal(signal, candles, currentPrice, null);
 
           if (signal.status !== previousStatus) {
-            sendTelegram(
-              `DTI ${signal.symbol} ${signal.interval}\n` +
-              `${signal.direction}: ${signal.status}`
-            ).catch(() => {});
-          }
-        }
+  const message =
+    `DTI ${signal.symbol} ${signal.interval}\n` +
+    `${signal.direction}: ${signal.status}`;
+
+  queueBrowserAlert(
+    `DTI SIGNAL ${signal.status}`,
+    message
+  );
+
+  sendTelegram(message).catch(() => {});
+}
       } catch (error) {
         // Retry on the next monitoring cycle.
       }
@@ -3084,7 +3140,22 @@ function signalStatistics() {
 // ========================================
 // HTTP API ROUTES
 // ========================================
+// BROWSER ALERT QUEUE
+const browserAlertQueue = [];
+let browserAlertId = 0;
 
+function queueBrowserAlert(title, message) {
+  browserAlertQueue.push({
+    id: ++browserAlertId,
+    title,
+    message,
+    timestamp: Date.now()
+  });
+
+  if (browserAlertQueue.length > 100) {
+    browserAlertQueue.shift();
+  }
+}
 const server = http.createServer(
   async (req, res) => {
     try {
@@ -3104,7 +3175,17 @@ const server = http.createServer(
 
       const mode =
         url.searchParams.get("mode") || "BEST_SETUP";
+if (route === "/api/alerts") {
+  const after = Number(
+    url.searchParams.get("after") || 0
+  );
 
+  const alerts = browserAlertQueue.filter(
+    alert => alert.id > after
+  );
+
+  return json(res, { alerts });
+}
       if (route === "/api/health") {
         return json(res, {
           status: "ok",
