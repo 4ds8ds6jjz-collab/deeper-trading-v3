@@ -1978,6 +1978,7 @@ queueBrowserAlert(
 );
 
 sendTelegram(message).catch(() => {});
+}
 
 // ========================================
 // COMPLETE LIVE ANALYSIS
