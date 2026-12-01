@@ -54,6 +54,7 @@ const CONFIG = {
 
 const cache = new Map();
 const signals = new Map();
+const pendingAlertState = new Map();
 const backtestJobs = new Map();
 const paperTrades = new Map();
 
@@ -2096,6 +2097,65 @@ const independentStrategies =
     }
   }
 
+  const potentialSetup =
+    !activeSignal && decision.direction === "WAIT"
+      ? (
+          confluence.shortFactors.length > confluence.longFactors.length
+            ? decision.scenarios.find(s => s.direction === "SHORT") || null
+            : confluence.longFactors.length > confluence.shortFactors.length
+              ? decision.scenarios.find(s => s.direction === "LONG") || null
+              : null
+        )
+      : null;
+
+  if (potentialSetup) {
+    const alertKey = `${symbol}:${interval}:${mode}`;
+
+    const fingerprint = JSON.stringify([
+      potentialSetup.direction,
+      potentialSetup.type,
+      potentialSetup.trigger,
+      potentialSetup.entry,
+      potentialSetup.stopLoss,
+      potentialSetup.takeProfit1,
+      potentialSetup.takeProfit2
+    ]);
+
+    if (pendingAlertState.get(alertKey) !== fingerprint) {
+      pendingAlertState.set(alertKey, fingerprint);
+
+      const message =
+        `⏳ DTI PENDING ENTRY\n\n` +
+        `Symbol: ${symbol}\n` +
+        `Timeframe: ${interval}\n` +
+        `Mode: ${mode}\n` +
+        `Direction: ${potentialSetup.direction}\n` +
+        `Setup: ${potentialSetup.type}\n\n` +
+        `Trigger: ${potentialSetup.trigger}\n` +
+        `Entry Zone: ${potentialSetup.entryZoneLow} - ${potentialSetup.entryZoneHigh}\n` +
+        `Entry: ${potentialSetup.entry}\n` +
+        `Stop Loss: ${potentialSetup.stopLoss}\n` +
+        `TP1: ${potentialSetup.takeProfit1}\n` +
+        `TP2: ${potentialSetup.takeProfit2}\n` +
+        `Risk Reward: ${potentialSetup.riskReward}\n\n` +
+        `Condition: ${potentialSetup.condition}\n` +
+        `Status: Awaiting Confirmation`;
+
+      sendTelegram(message)
+        .then(sent => {
+          if (
+            !sent &&
+            pendingAlertState.get(alertKey) === fingerprint
+          ) {
+            pendingAlertState.delete(alertKey);
+          }
+        })
+        .catch(() => {
+          pendingAlertState.delete(alertKey);
+        });
+    }
+  }
+
  return {
     symbol,
     interval,
@@ -2115,15 +2175,7 @@ const independentStrategies =
     marketStructure: technical.structure,
     marketBias: technical.bias,
     activeSignal: activeSignal || null,
-    potentialSetup: decision.direction === "WAIT"
-  ? (
-      confluence.shortFactors.length > confluence.longFactors.length
-        ? decision.scenarios.find(s => s.direction === "SHORT") || null
-        : confluence.longFactors.length > confluence.shortFactors.length
-          ? decision.scenarios.find(s => s.direction === "LONG") || null
-          : null
-    )
-  : null,
+    potentialSetup,
     lanes: {
       technical,
       flow,
