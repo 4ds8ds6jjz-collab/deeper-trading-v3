@@ -1458,6 +1458,231 @@ function confirmPendingStructure(setup, candles) {
   return setup;
 }
 
+function validatePendingEntry(
+  setup,
+  fiveCandles,
+  oneMinuteCandles
+) {
+  if (
+    !setup ||
+    setup.stage !== "PULLBACK_CONFIRMED" ||
+    fiveCandles.length < 20 ||
+    oneMinuteCandles.length < 20
+  ) {
+    return setup;
+  }
+
+  const latest = oneMinuteCandles.at(-1);
+  const previous = oneMinuteCandles.at(-2);
+
+  const validationSwings = findSwings(
+    oneMinuteCandles.slice(0, -2),
+    2
+  );
+
+  const stopSwings = findSwings(
+    fiveCandles.slice(0, -2),
+    2
+  );
+
+  const atr5 = atr(fiveCandles);
+
+  if (!Number.isFinite(atr5) || atr5 <= 0) {
+    return setup;
+  }
+
+  // Entry confirmation must happen after 5M pullback
+  if (latest.time <= setup.pullbackTime) {
+    return setup;
+  }
+
+  let entryConfirmed = false;
+  let stopLoss = null;
+
+  if (setup.direction === "LONG") {
+    const swingHigh = validationSwings.highs.at(-1);
+    const swingLow = stopSwings.lows.at(-1);
+
+    if (!swingHigh || !swingLow) {
+      return setup;
+    }
+
+    entryConfirmed =
+      previous.close <= swingHigh.price &&
+      latest.close > swingHigh.price &&
+      latest.close > latest.open;
+
+    stopLoss = swingLow.price - atr5 * 0.2;
+
+    if (
+      !entryConfirmed ||
+      stopLoss <= 0 ||
+      stopLoss >= latest.close
+    ) {
+      return setup;
+    }
+  }
+
+  if (setup.direction === "SHORT") {
+    const swingLow = validationSwings.lows.at(-1);
+    const swingHigh = stopSwings.highs.at(-1);
+
+    if (!swingLow || !swingHigh) {
+      return setup;
+    }
+
+    entryConfirmed =
+      previous.close >= swingLow.price &&
+      latest.close < swingLow.price &&
+      latest.close < latest.open;
+
+    stopLoss = swingHigh.price + atr5 * 0.2;
+
+    if (
+      !entryConfirmed ||
+      stopLoss <= latest.close
+    ) {
+      return setup;
+    }
+  }
+
+  if (!entryConfirmed) {
+    return setup;
+  }
+
+  const entry = latest.close;
+  const risk = Math.abs(entry - stopLoss);
+  const riskReward = Math.max(3, CONFIG.target2RR);
+
+  if (!Number.isFinite(risk) || risk <= 0) {
+    return setup;
+  }
+
+  const takeProfit1 = setup.direction === "LONG"
+    ? entry + risk * 1.5
+    : entry - risk * 1.5;
+
+  const takeProfit2 = setup.direction === "LONG"
+    ? entry + risk * riskReward
+    : entry - risk * riskReward;
+
+  setup.stage = "ENTRY_CONFIRMED";
+  setup.entry = round(entry, 6);
+  setup.stopLoss = round(stopLoss, 6);
+  setup.takeProfit1 = round(takeProfit1, 6);
+  setup.takeProfit2 = round(takeProfit2, 6);
+  setup.riskReward = riskReward;
+  setup.validationTimeframe = "1m";
+  setup.validationTime = latest.time;
+
+  return setup;
+}
+
+async function updatePendingSetupEngine(symbol) {
+  const [
+  dailyCandles,
+  fourHourCandles,
+  oneHourCandles,
+  fifteenCandles,
+  fiveCandles,
+  oneMinuteCandles
+] = await Promise.all([
+  getCandles(symbol, "1d", 120),
+  getCandles(symbol, "4h", 120),
+  getCandles(symbol, "1h", 120),
+  getCandles(symbol, "15m", 120),
+  getCandles(symbol, "5m", 120),
+  getCandles(symbol, "1m", 120)
+]);
+
+  // Higher timeframe alignment
+  const biases = [
+    higherBias(dailyCandles),
+    higherBias(fourHourCandles),
+    higherBias(oneHourCandles)
+  ];
+
+  const aligned =
+    biases.every(b => b === "BULLISH") ||
+    biases.every(b => b === "BEARISH");
+
+  // Detect new 15M setup only when HTF aligns
+  if (aligned) {
+    const bias = biases[0];
+
+    const technical15 = technicalAnalysis(
+      fifteenCandles,
+      bias
+    );
+
+    const trigger = detectPendingSetupTrigger(
+      fifteenCandles,
+      technical15,
+      bias
+    );
+
+    if (trigger) {
+      const key =
+        `${symbol}:${trigger.setupType}:${trigger.direction}:${trigger.candleTime}`;
+
+      if (!pendingSetups.has(key)) {
+        pendingSetups.set(key, {
+          ...trigger,
+          symbol,
+          higherTimeframeBias: bias,
+          createdAt: now()
+        });
+      }
+    }
+  }
+
+  
+  for (const [key, setup] of pendingSetups.entries()) {
+    if (
+      setup.symbol !== symbol ||
+      setup.stage === "ENTRY_CONFIRMED"
+    ) {
+      continue;
+    }
+
+    if (setup.stage !== "PULLBACK_CONFIRMED") {
+      confirmPendingStructure(setup, fiveCandles);
+    }
+
+    if (setup.stage === "PULLBACK_CONFIRMED") {
+      validatePendingEntry(
+        setup,
+        fiveCandles,
+        oneMinuteCandles
+      );
+    }
+
+    pendingSetups.set(key, setup);
+  }
+
+    if (
+      setup.symbol !== symbol ||
+      setup.stage === "PULLBACK_CONFIRMED"
+    ) {
+      continue;
+    }
+
+    confirmPendingStructure(setup, fiveCandles);
+
+    pendingSetups.set(key, setup);
+  }
+
+  // Prevent unlimited storage
+  while (pendingSetups.size > 500) {
+    const oldestKey = pendingSetups.keys().next().value;
+    pendingSetups.delete(oldestKey);
+  }
+
+  return [...pendingSetups.values()].filter(
+    setup => setup.symbol === symbol
+  );
+}
+
 // ========================================
 // ADVANCE OPPORTUNITY PLANNING
 // ========================================
@@ -2232,6 +2457,8 @@ const independentStrategies =
   await buildMultiTimeframeAnalysis(symbol);
   const confluence =
   buildConfluenceSummary(multiTimeframeAnalysis);
+  const pendingSetupsForSymbol =
+  await updatePendingSetupEngine(symbol);
   for (const signal of signals.values()) {
     if (
       signal.symbol === symbol &&
@@ -2387,6 +2614,7 @@ const independentStrategies =
     marketBias: technical.bias,
     activeSignal: activeSignal || null,
     potentialSetup,
+    pendingSetups: pendingSetupsForSymbol,
     lanes: {
       technical,
       flow,
