@@ -54,6 +54,7 @@ const CONFIG = {
 
 const cache = new Map();
 const signals = new Map();
+const pendingSetups = new Map();
 const pendingAlertState = new Map();
 const backtestJobs = new Map();
 const paperTrades = new Map();
@@ -1245,6 +1246,110 @@ function createLevels(
     riskReward: CONFIG.target2RR,
     riskDistance: round(risk, 6)
   };
+}
+
+function detectPendingSetupTrigger(
+  candles,
+  technical,
+  htfBias
+) {
+  if (
+    !Array.isArray(candles) ||
+    candles.length < 60 ||
+    !technical ||
+    !Number.isFinite(technical.atr)
+  ) {
+    return null;
+  }
+
+  const latest = candles.at(-1);
+  const previous = candles.at(-2);
+
+  const bullish = htfBias === "BULLISH";
+  const bearish = htfBias === "BEARISH";
+
+  if (!bullish && !bearish) {
+    return null;
+  }
+
+  // 1. Liquidity sweep
+  if (bullish && technical.bullishSweep) {
+    return {
+      direction: "LONG",
+      setupType: "LIQUIDITY_SWEEP",
+      stage: "SWEEP_DETECTED",
+      triggerPrice: latest.low,
+      referenceLevel: technical.support,
+      candleTime: latest.time
+    };
+  }
+
+  if (bearish && technical.bearishSweep) {
+    return {
+      direction: "SHORT",
+      setupType: "LIQUIDITY_SWEEP",
+      stage: "SWEEP_DETECTED",
+      triggerPrice: latest.high,
+      referenceLevel: technical.resistance,
+      candleTime: latest.time
+    };
+  }
+
+  // 2. Breakout / continuation base
+  const recent = candles.slice(-12, -2);
+
+  if (recent.length < 10) {
+    return null;
+  }
+
+  const baseHigh = Math.max(
+    ...recent.map(c => c.high)
+  );
+
+  const baseLow = Math.min(
+    ...recent.map(c => c.low)
+  );
+
+  const baseRange = baseHigh - baseLow;
+
+  const compactBase =
+    baseRange <= technical.atr * 3;
+
+  if (
+    bullish &&
+    compactBase &&
+    previous.close <= baseHigh &&
+    latest.close > baseHigh &&
+    latest.close > latest.open
+  ) {
+    return {
+      direction: "LONG",
+      setupType: "TREND_CONTINUATION",
+      stage: "BREAKOUT_DETECTED",
+      triggerPrice: baseHigh,
+      referenceLevel: baseLow,
+      candleTime: latest.time
+    };
+  }
+
+  if (
+    bearish &&
+    compactBase &&
+    previous.close >= baseLow &&
+    latest.close < baseLow &&
+    latest.close < latest.open
+  ) {
+    return {
+      direction: "SHORT",
+      setupType: "TREND_CONTINUATION",
+      stage: "BREAKOUT_DETECTED",
+      triggerPrice: baseLow,
+      referenceLevel: baseHigh,
+      candleTime: latest.time
+    };
+  }
+
+  return null;
 }
 
 // ========================================
