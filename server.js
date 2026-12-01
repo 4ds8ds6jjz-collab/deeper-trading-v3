@@ -1962,19 +1962,22 @@ function registerSignal(
     }
   }
 
-  sendTelegram(
-    `DTI ${signal.direction}\n` +
-    `${symbol} | ${interval}\n` +
-    `Strategy: ${signal.setupType}\n` +
-    `Entry: ${signal.entry}\n` +
-    `SL: ${signal.stopLoss}\n` +
-    `TP1: ${signal.takeProfit1}\n` +
-    `TP2: ${signal.takeProfit2}\n` +
-    `Reason: ${signal.reason}`
-  ).catch(() => {});
+  const message =
+  `DTI ${signal.direction}\n` +
+  `${symbol} | ${interval}\n` +
+  `Strategy: ${signal.setupType}\n` +
+  `Entry: ${signal.entry}\n` +
+  `SL: ${signal.stopLoss}\n` +
+  `TP1: ${signal.takeProfit1}\n` +
+  `TP2: ${signal.takeProfit2}\n` +
+  `Reason: ${signal.reason}`;
 
-  return signal;
-}
+queueBrowserAlert(
+  `DTI NEW ${signal.direction} SIGNAL`,
+  message
+);
+
+sendTelegram(message).catch(() => {});
 
 // ========================================
 // COMPLETE LIVE ANALYSIS
@@ -2136,6 +2139,7 @@ const independentStrategies =
 let signalMonitorRunning = false;
 
 
+
 async function monitorActiveSignals() {
   if (signalMonitorRunning) return;
 
@@ -2150,7 +2154,10 @@ async function monitorActiveSignals() {
     for (const signal of activeSignals) {
       const key = `${signal.symbol}:${signal.interval}`;
 
-      if (!groups.has(key)) groups.set(key, []);
+      if (!groups.has(key)) {
+        groups.set(key, []);
+      }
+
       groups.get(key).push(signal);
     }
 
@@ -2164,142 +2171,131 @@ async function monitorActiveSignals() {
         ]);
 
         const currentPrice = Number(price);
-        if (!Number.isFinite(currentPrice) || currentPrice <= 0) continue;
+
+        if (
+          !Number.isFinite(currentPrice) ||
+          currentPrice <= 0
+        ) {
+          continue;
+        }
 
         for (const signal of group) {
           const previousStatus = signal.status;
           const entry = Number(signal.entry);
 
-          if (signal.status === "ACTIVE" &&
-              Number.isFinite(entry) && entry > 0) {
-
+          if (
+            signal.status === "ACTIVE" &&
+            Number.isFinite(entry) &&
+            entry > 0
+          ) {
             const isLong = signal.direction === "LONG";
-            const distance = Math.abs(currentPrice - entry) / entry;
 
-            // Entry reached
+            const distance =
+              Math.abs(currentPrice - entry) / entry;
+
             const reached = isLong
               ? currentPrice <= entry
               : currentPrice >= entry;
 
-            // Entry missed: price moves away from entry
             const missed = isLong
               ? currentPrice >= entry * 1.005
               : currentPrice <= entry * 0.995;
 
-            // Entry approaching: within 0.15%
             const approaching = distance <= 0.0015;
 
-            if (reached && signal.entryAlertStatus !== "REACHED") {
+            const alertStatus =
+              signal.entryAlertStatus || "WAITING";
 
-  signal.entryAlertStatus = "REACHED";
+            // ENTRY REACHED
+            if (
+              reached &&
+              !["REACHED", "MISSED"].includes(alertStatus)
+            ) {
+              signal.entryAlertStatus = "REACHED";
 
-  queueBrowserAlert(
+              queueBrowserAlert(
+                "DTI ENTRY REACHED",
+                `${signal.symbol} | ${signal.interval} | ${signal.direction} | Entry: ${entry} | Current: ${currentPrice}`
+              );
 
-    "🎯 DTI ENTRY REACHED",
+              sendTelegram(
+                `🎯 DTI ENTRY REACHED\n` +
+                `${signal.symbol} | ${signal.interval}\n` +
+                `${signal.direction}\n` +
+                `Entry: ${entry}\n` +
+                `Current: ${currentPrice}`
+              ).catch(() => {});
+            }
 
-    `${signal.symbol} | ${signal.interval} | ${signal.direction} | Entry: ${entry} | Current: ${currentPrice}`
+            // ENTRY MISSED
+            else if (
+              missed &&
+              !["REACHED", "MISSED"].includes(alertStatus)
+            ) {
+              signal.entryAlertStatus = "MISSED";
 
-  );
+              queueBrowserAlert(
+                "DTI ENTRY MISSED",
+                `${signal.symbol} | ${signal.interval} | ${signal.direction} | Entry: ${entry} | Current: ${currentPrice}`
+              );
 
-  sendTelegram(
+              sendTelegram(
+                `⚠️ DTI ENTRY MISSED\n` +
+                `${signal.symbol} | ${signal.interval}\n` +
+                `${signal.direction}\n` +
+                `Entry: ${entry}\n` +
+                `Current: ${currentPrice}`
+              ).catch(() => {});
+            }
 
-    `🎯 DTI ENTRY REACHED\n` +
+            // ENTRY APPROACHING
+            else if (
+              approaching &&
+              alertStatus === "WAITING"
+            ) {
+              signal.entryAlertStatus = "APPROACHING";
 
-    `${signal.symbol} | ${signal.interval}\n` +
+              queueBrowserAlert(
+                "DTI ENTRY APPROACHING",
+                `${signal.symbol} | ${signal.interval} | ${signal.direction} | Entry: ${entry} | Current: ${currentPrice}`
+              );
 
-    `${signal.direction}\n` +
+              sendTelegram(
+                `🔔 DTI ENTRY APPROACHING\n` +
+                `${signal.symbol} | ${signal.interval}\n` +
+                `${signal.direction}\n` +
+                `Entry: ${entry}\n` +
+                `Current: ${currentPrice}`
+              ).catch(() => {});
+            }
+          }
 
-    `Entry: ${entry}\n` +
-
-    `Current: ${currentPrice}`
-
-  ).catch(() => {});
-
-} else if (
-
-  missed &&
-
-  signal.entryAlertStatus !== "REACHED" &&
-
-  signal.entryAlertStatus !== "MISSED"
-
-) {
-
-  signal.entryAlertStatus = "MISSED";
-
-  queueBrowserAlert(
-
-    "⚠️ DTI ENTRY MISSED",
-
-    `${signal.symbol} | ${signal.interval} | ${signal.direction} | Entry: ${entry} | Current: ${currentPrice}`
-
-  );
-
-  sendTelegram(
-
-    `⚠️ DTI ENTRY MISSED\n` +
-
-    `${signal.symbol} | ${signal.interval}\n` +
-
-    `${signal.direction}\n` +
-
-    `Entry: ${entry}\n` +
-
-    `Current: ${currentPrice}`
-
-  ).catch(() => {});
-
-} else if (
-
-  approaching &&
-
-  signal.entryAlertStatus === "WAITING"
-
-) {
-
-  signal.entryAlertStatus = "APPROACHING";
-
-  queueBrowserAlert(
-
-    "🔔 DTI ENTRY APPROACHING",
-
-    `${signal.symbol} | ${signal.interval} | ${signal.direction} | Entry: ${entry} | Current: ${currentPrice}`
-
-  );
-
-  sendTelegram(
-
-    `🔔 DTI ENTRY APPROACHING\n` +
-
-    `${signal.symbol} | ${signal.interval}\n` +
-
-    `${signal.direction}\n` +
-
-    `Entry: ${entry}\n` +
-
-    `Current: ${currentPrice}`
-
-  ).catch(() => {});
-
-}
-          await gradeSignal(signal, candles, currentPrice, null);
+          await gradeSignal(
+            signal,
+            candles,
+            currentPrice,
+            null
+          );
 
           if (signal.status !== previousStatus) {
-  const message =
-    `DTI ${signal.symbol} ${signal.interval}\n` +
-    `${signal.direction}: ${signal.status}`;
+            const message =
+              `DTI ${signal.symbol} ${signal.interval}\n` +
+              `${signal.direction}: ${signal.status}`;
 
-  queueBrowserAlert(
-    `DTI SIGNAL ${signal.status}`,
-    message
-  );
+            queueBrowserAlert(
+              `DTI SIGNAL ${signal.status}`,
+              message
+            );
 
-  sendTelegram(message).catch(() => {});
-}
+            sendTelegram(message).catch(() => {});
+          }
+        }
+
       } catch (error) {
         // Retry on the next monitoring cycle.
       }
     }
+
   } finally {
     signalMonitorRunning = false;
   }
@@ -2308,6 +2304,7 @@ async function monitorActiveSignals() {
 setInterval(() => {
   monitorActiveSignals().catch(() => {});
 }, 15000);
+
 
 // ========================================
 // RULE-BASED STRATEGY BUILDER
