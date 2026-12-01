@@ -389,14 +389,99 @@ async function cached(
   return request;
 }
 
+
 // ========================================
 // MARKET DATA ENGINE
 // ========================================
 
+const MARKET_DATA_CONFIG = Object.freeze({
+  maxBatchCandles: 250,
+  maxCandles: 18000,
+  minCandles: 50,
+  paginationDelay: 350,
+  normalCacheTTL: 30000,
+  historicalCacheTTL: 60000
+});
+
+function normalizeCandleLimit(limit = 250) {
+  const parsed = Number(limit);
+
+  if (!Number.isFinite(parsed)) {
+    return 250;
+  }
+
+  return Math.max(
+    MARKET_DATA_CONFIG.minCandles,
+    Math.min(
+      MARKET_DATA_CONFIG.maxCandles,
+      Math.floor(parsed)
+    )
+  );
+}
+
+function validateCandle(candle, base, currentTime) {
+  if (!candle || typeof candle !== "object") {
+    return false;
+  }
+
+  const values = [
+    candle.time,
+    candle.open,
+    candle.high,
+    candle.low,
+    candle.close,
+    candle.volume
+  ];
+
+  if (!values.every(Number.isFinite)) {
+    return false;
+  }
+
+  if (
+    !Number.isSafeInteger(candle.time) ||
+    candle.time <= 0 ||
+    candle.time % base !== 0
+  ) {
+    return false;
+  }
+
+  if (
+    candle.time + base > currentTime ||
+    candle.low <= 0 ||
+    candle.high < candle.low ||
+    candle.open < candle.low ||
+    candle.open > candle.high ||
+    candle.close < candle.low ||
+    candle.close > candle.high ||
+    candle.volume < 0
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 function aggregateCandles(candles, duration, base) {
+  if (
+    !Array.isArray(candles) ||
+    !Number.isFinite(duration) ||
+    !Number.isFinite(base) ||
+    duration <= 0 ||
+    base <= 0 ||
+    duration < base ||
+    duration % base !== 0
+  ) {
+    throw new Error("Invalid candle aggregation settings");
+  }
+
+  const expectedCount = duration / base;
   const groups = new Map();
 
-  for (const candle of candles) {
+  const sorted = [...candles].sort(
+    (a, b) => a.time - b.time
+  );
+
+  for (const candle of sorted) {
     const time =
       Math.floor(candle.time / duration) * duration;
 
@@ -410,30 +495,44 @@ function aggregateCandles(candles, duration, base) {
         low: candle.low,
         close: candle.close,
         volume: candle.volume,
-        count: 1
+        count: 1,
+        lastTime: candle.time
       };
 
       groups.set(time, group);
-    } else {
-      group.high = Math.max(
-        group.high,
-        candle.high
-      );
-
-      group.low = Math.min(
-        group.low,
-        candle.low
-      );
-
-      group.close = candle.close;
-      group.volume += candle.volume;
-      group.count++;
+      continue;
     }
+
+    // Prevent duplicate or out-of-order base candles.
+    if (candle.time <= group.lastTime) {
+      continue;
+    }
+
+    group.high = Math.max(
+      group.high,
+      candle.high
+    );
+
+    group.low = Math.min(
+      group.low,
+      candle.low
+    );
+
+    group.close = candle.close;
+    group.volume += candle.volume;
+    group.count++;
+    group.lastTime = candle.time;
   }
 
   return [...groups.values()]
-    .filter(c => c.count === duration / base)
-    .map(({ count, ...candle }) => candle)
+    .filter(group => {
+      return (
+        group.count === expectedCount &&
+        group.lastTime ===
+          group.time + duration - base
+      );
+    })
+    .map(({ count, lastTime, ...candle }) => candle)
     .sort((a, b) => a.time - b.time);
 }
 
@@ -444,19 +543,31 @@ async function fetchCandles(
 ) {
   validateSelection(symbol, interval);
 
-  limit = Math.max(
-    50,
-    Math.min(18000, Number(limit) || 250)
-  );
+  limit = normalizeCandleLimit(limit);
 
   const duration = TIMEFRAMES[interval];
 
-  const base = [60, 300, 900, 3600, 21600, 86400]
+  const supportedBases = [
+    60,
+    300,
+    900,
+    3600,
+    21600,
+    86400
+  ];
+
+  const base = supportedBases
     .filter(value =>
       value <= duration &&
       duration % value === 0
     )
     .at(-1);
+
+  if (!base) {
+    throw new Error(
+      `Unsupported candle duration: ${interval}`
+    );
+  }
 
   const product = SYMBOLS[symbol];
 
@@ -468,11 +579,14 @@ async function fetchCandles(
   let end =
     Math.floor(now() / base) * base;
 
-  const batches =
-    Math.ceil(required / 250) + 3;
+  const batches = Math.ceil(
+    required / MARKET_DATA_CONFIG.maxBatchCandles
+  ) + 2;
 
   for (let i = 0; i < batches; i++) {
-    const start = end - 250 * base;
+    const start =
+      end -
+      MARKET_DATA_CONFIG.maxBatchCandles * base;
 
     const query = new URLSearchParams({
       granularity: String(base),
@@ -487,8 +601,13 @@ async function fetchCandles(
     const data = await fetchJSON(url);
 
     if (!Array.isArray(data)) {
-      throw new Error("Invalid candle response");
+      throw new Error(
+        "Invalid Coinbase candle response"
+      );
     }
+
+    const currentTime = now();
+    let added = 0;
 
     for (const row of data) {
       if (!Array.isArray(row) || row.length < 6) {
@@ -505,11 +624,18 @@ async function fetchCandles(
       };
 
       if (
-        Object.values(candle).every(Number.isFinite) &&
-        candle.low > 0 &&
-        candle.time + base <= now()
+        !validateCandle(
+          candle,
+          base,
+          currentTime
+        )
       ) {
+        continue;
+      }
+
+      if (!collected.has(candle.time)) {
         collected.set(candle.time, candle);
+        added++;
       }
     }
 
@@ -517,9 +643,18 @@ async function fetchCandles(
       break;
     }
 
+    // Stop if the provider returns no new historical data.
+    if (added === 0) {
+      break;
+    }
+
     end = start;
 
-    await sleep(350);
+    if (i < batches - 1) {
+      await sleep(
+        MARKET_DATA_CONFIG.paginationDelay
+      );
+    }
   }
 
   let candles = [...collected.values()]
@@ -533,6 +668,12 @@ async function fetchCandles(
     );
   }
 
+  if (candles.length === 0) {
+    throw new Error(
+      `No valid ${interval} candles available for ${symbol}`
+    );
+  }
+
   return candles.slice(-limit);
 }
 
@@ -541,14 +682,31 @@ async function getCandles(
   interval,
   limit = 250
 ) {
+  validateSelection(symbol, interval);
+
+  limit = normalizeCandleLimit(limit);
+
+  const ttl =
+    limit > 500
+      ? MARKET_DATA_CONFIG.historicalCacheTTL
+      : MARKET_DATA_CONFIG.normalCacheTTL;
+
   return cached(
     `candles:${symbol}:${interval}:${limit}`,
-    limit > 500 ? 3600000 : 30000,
-    () => fetchCandles(symbol, interval, limit)
+    ttl,
+    () => fetchCandles(
+      symbol,
+      interval,
+      limit
+    )
   );
 }
 
 async function getTicker(symbol) {
+  if (!Object.hasOwn(SYMBOLS, symbol)) {
+    throw new Error("Unsupported trading symbol");
+  }
+
   const data = await cached(
     `ticker:${symbol}`,
     5000,
@@ -560,7 +718,10 @@ async function getTicker(symbol) {
 
   const price = Number(data.price);
 
-  if (!Number.isFinite(price) || price <= 0) {
+  if (
+    !Number.isFinite(price) ||
+    price <= 0
+  ) {
     throw new Error("Live price unavailable");
   }
 
