@@ -1,4 +1,5 @@
 
+
 "use strict";
 
 const http = require("node:http");
@@ -6,15 +7,35 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 
-const PORT = process.env.PORT || 3000;
-// Safe checkpoint before multi-strategy update
-const SYMBOLS = {
+// ========================================
+// SERVER CONFIGURATION
+// ========================================
+
+const PORT = Number(process.env.PORT) || 3000;
+
+const SERVER_CONFIG = {
+  requestTimeout: 15000,
+  maxRequestBody: 100000,
+  cacheMaxEntries: 500,
+  defaultCacheDuration: 30000,
+  userAgent: "DTI-V6/1.0"
+};
+
+// ========================================
+// MARKET SYMBOLS
+// ========================================
+
+const SYMBOLS = Object.freeze({
   BTCUSDT: "BTC-USD",
   ETHUSDT: "ETH-USD",
   PAXGUSDT: "PAXG-USD"
-};
+});
 
-const TIMEFRAMES = {
+// ========================================
+// TIMEFRAME DEFINITIONS
+// ========================================
+
+const TIMEFRAMES = Object.freeze({
   "1m": 60,
   "5m": 300,
   "15m": 900,
@@ -22,9 +43,10 @@ const TIMEFRAMES = {
   "4h": 14400,
   "6h": 21600,
   "1d": 86400
-};
+});
 
-const HIGHER_TIMEFRAMES = {
+// Higher timeframe context
+const HIGHER_TIMEFRAMES = Object.freeze({
   "1m": "15m",
   "5m": "1h",
   "15m": "1h",
@@ -32,8 +54,10 @@ const HIGHER_TIMEFRAMES = {
   "4h": "1d",
   "6h": "1d",
   "1d": "1d"
-};
-const VALIDATION_TIMEFRAMES = {
+});
+
+// Lower timeframe validation
+const VALIDATION_TIMEFRAMES = Object.freeze({
   "1m": "1m",
   "5m": "1m",
   "15m": "5m",
@@ -41,21 +65,49 @@ const VALIDATION_TIMEFRAMES = {
   "4h": "15m",
   "6h": "15m",
   "1d": "1h"
-};
-const CONFIG = {
+});
+
+// ========================================
+// TRADING CONFIGURATION
+// ========================================
+
+const CONFIG = Object.freeze({
   riskPerTrade: 0.01,
+
   feeRate: 0.0005,
   slippageRate: 0.0002,
+
   initialCapital: 10000,
+
+  // Legacy RR values retained for compatibility.
+  // Dynamic targets will be implemented separately.
   target1RR: 1.5,
   target2RR: 3,
-  cacheDuration: 30000
-};
+
+  cacheDuration: 30000,
+
+  // Data quality
+  minCandles: 60,
+
+  // Risk limits
+  maxRiskPerTrade: 0.02
+});
+
+// ========================================
+// MARKET DATA CACHE
+// ========================================
 
 const cache = new Map();
+const cacheInflight = new Map();
+
+// ========================================
+// APPLICATION STORAGE
+// ========================================
+
 const signals = new Map();
 const pendingSetups = new Map();
 const pendingAlertState = new Map();
+
 const backtestJobs = new Map();
 const paperTrades = new Map();
 
@@ -78,14 +130,25 @@ function round(value, decimals = 2) {
 }
 
 function average(values) {
-  if (!values.length) {
+  if (
+    !Array.isArray(values) ||
+    values.length === 0
+  ) {
     return 0;
   }
 
-  return values.reduce(
+  const validValues = values.filter(
+    Number.isFinite
+  );
+
+  if (!validValues.length) {
+    return 0;
+  }
+
+  return validValues.reduce(
     (sum, value) => sum + value,
     0
-  ) / values.length;
+  ) / validValues.length;
 }
 
 function sleep(ms) {
@@ -94,7 +157,15 @@ function sleep(ms) {
   );
 }
 
+// ========================================
+// JSON RESPONSE
+// ========================================
+
 function json(res, data, status = 200) {
+  if (res.writableEnded) {
+    return;
+  }
+
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store"
@@ -103,26 +174,55 @@ function json(res, data, status = 200) {
   res.end(JSON.stringify(data));
 }
 
+// ========================================
+// REQUEST BODY
+// ========================================
+
 async function readBody(req) {
   let body = "";
 
   for await (const chunk of req) {
     body += chunk;
 
-    if (body.length > 100000) {
+    if (
+      Buffer.byteLength(body, "utf8") >
+      SERVER_CONFIG.maxRequestBody
+    ) {
       throw new Error("Request too large");
     }
   }
 
-  return body ? JSON.parse(body) : {};
+  if (!body.trim()) {
+    return {};
+  }
+
+  try {
+    const parsed = JSON.parse(body);
+
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed)
+    ) {
+      throw new Error("Invalid request body");
+    }
+
+    return parsed;
+  } catch {
+    throw new Error("Invalid JSON request body");
+  }
 }
 
+// ========================================
+// SELECTION VALIDATION
+// ========================================
+
 function validateSelection(symbol, interval, mode) {
-  if (!SYMBOLS[symbol]) {
+  if (!Object.hasOwn(SYMBOLS, symbol)) {
     throw new Error("Unsupported symbol");
   }
 
-  if (!TIMEFRAMES[interval]) {
+  if (!Object.hasOwn(TIMEFRAMES, interval)) {
     throw new Error("Unsupported timeframe");
   }
 
@@ -132,50 +232,161 @@ function validateSelection(symbol, interval, mode) {
   ) {
     throw new Error("Unsupported trading mode");
   }
+
+  return true;
 }
 
-async function fetchJSON(url, options = {}) {
-  const response = await fetch(url, {
-    ...options,
-    signal: AbortSignal.timeout(15000),
-    headers: {
-      Accept: "application/json",
-      "User-Agent": "DTI-V5/1.0",
-      ...(options.headers || {})
-    }
-  });
+// ========================================
+// TIMEFRAME RELATIONSHIP VALIDATION
+// ========================================
 
-  if (!response.ok) {
-    throw new Error(
-      `Data provider returned HTTP ${response.status}`
-    );
+function validateTimeframeConfig() {
+  for (const timeframe of Object.keys(TIMEFRAMES)) {
+    const higher = HIGHER_TIMEFRAMES[timeframe];
+    const validation = VALIDATION_TIMEFRAMES[timeframe];
+
+    if (!TIMEFRAMES[higher]) {
+      throw new Error(
+        `Invalid higher timeframe mapping: ${timeframe}`
+      );
+    }
+
+    if (!TIMEFRAMES[validation]) {
+      throw new Error(
+        `Invalid validation timeframe mapping: ${timeframe}`
+      );
+    }
   }
 
-  return response.json();
+  return true;
 }
 
-async function cached(key, ttl, loader) {
+validateTimeframeConfig();
+
+// ========================================
+// HTTP DATA FETCHING
+// ========================================
+
+async function fetchJSON(url, options = {}) {
+  const controller = new AbortController();
+
+  const timeout = setTimeout(
+    () => controller.abort(),
+    SERVER_CONFIG.requestTimeout
+  );
+
+  try {
+    const response = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        Accept: "application/json",
+        "User-Agent": SERVER_CONFIG.userAgent,
+        ...(options.headers || {})
+      }
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        `Data provider returned HTTP ${response.status}`
+      );
+    }
+
+    return await response.json();
+
+  } catch (error) {
+    if (error.name === "AbortError") {
+      throw new Error("Market data request timed out");
+    }
+
+    throw error;
+
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+// ========================================
+// CACHE MANAGEMENT
+// ========================================
+
+function cleanCache() {
+  const currentTime = Date.now();
+
+  for (const [key, entry] of cache.entries()) {
+    if (
+      currentTime - entry.time >= entry.ttl
+    ) {
+      cache.delete(key);
+    }
+  }
+
+  while (
+    cache.size >= SERVER_CONFIG.cacheMaxEntries
+  ) {
+    const oldestKey = cache.keys().next().value;
+
+    if (oldestKey === undefined) {
+      break;
+    }
+
+    cache.delete(oldestKey);
+  }
+}
+
+// ========================================
+// SMART CACHE + REQUEST DEDUPLICATION
+// ========================================
+
+async function cached(
+  key,
+  ttl,
+  loader
+) {
   const existing = cache.get(key);
 
   if (
     existing &&
-    Date.now() - existing.time < ttl
+    Date.now() - existing.time < existing.ttl
   ) {
+    // Move accessed item to latest position
+    cache.delete(key);
+    cache.set(key, existing);
+
     return existing.value;
   }
 
-  const value = await loader();
-
-  if (cache.size >= 100) {
-    cache.delete(cache.keys().next().value);
+  // Prevent duplicate simultaneous API requests
+  if (cacheInflight.has(key)) {
+    return cacheInflight.get(key);
   }
 
-  cache.set(key, {
-    time: Date.now(),
-    value
-  });
+  const request = (async () => {
+    try {
+      const value = await loader();
 
-  return value;
+      if (value === undefined) {
+        throw new Error("Cache loader returned undefined");
+      }
+
+      cleanCache();
+
+      cache.set(key, {
+        time: Date.now(),
+        ttl: Math.max(0, ttl),
+        value
+      });
+
+      return value;
+
+    } finally {
+      cacheInflight.delete(key);
+    }
+  })();
+
+  cacheInflight.set(key, request);
+
+  return request;
 }
 
 // ========================================
