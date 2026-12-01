@@ -2389,7 +2389,9 @@ function sendBrowserAlert(title, message) {
     audio.play().catch(() => {});
   } catch (error) {}
 }
-let lastBrowserAlertId = 0;
+let lastBrowserAlertId = Number(
+  localStorage.getItem("dtiLastBrowserAlertId") || 0
+);
 
 async function pollBrowserAlerts() {
   try {
@@ -2401,18 +2403,25 @@ async function pollBrowserAlerts() {
     if (!response.ok) return;
 
     const data = await response.json();
+    const alerts = data.alerts || [];
 
-    for (const alert of data.alerts || []) {
-      lastBrowserAlertId = Math.max(
-        lastBrowserAlertId,
-        alert.id
-      );
+    if (alerts.length === 0) return;
 
-      sendBrowserAlert(
-        alert.title,
-        alert.message
-      );
-    }
+    // Sirf latest signal
+    const latest = alerts[alerts.length - 1];
+
+    lastBrowserAlertId = latest.id;
+
+    localStorage.setItem(
+      "dtiLastBrowserAlertId",
+      String(lastBrowserAlertId)
+    );
+
+    sendBrowserAlert(
+      latest.title,
+      latest.message
+    );
+
   } catch (error) {
     // Retry on next poll
   }
