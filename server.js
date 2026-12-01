@@ -1219,320 +1219,838 @@ function higherBias(candles) {
   return "NEUTRAL";
 }
 
+
+
 // ========================================
+
 // TECHNICAL INTELLIGENCE LANE
+
 // ========================================
 
 function technicalAnalysis(candles, htfBias) {
-  if (candles.length < 60) {
+
+  if (
+
+    !Array.isArray(candles) ||
+
+    candles.length < 60
+
+  ) {
+
     throw new Error("Insufficient technical data");
+
   }
+
+  // Validate incoming OHLCV data.
+
+  for (const candle of candles) {
+
+    if (
+
+      !candle ||
+
+      ![
+
+        candle.time,
+
+        candle.open,
+
+        candle.high,
+
+        candle.low,
+
+        candle.close,
+
+        candle.volume
+
+      ].every(Number.isFinite) ||
+
+      candle.low <= 0 ||
+
+      candle.high < candle.low ||
+
+      candle.open < candle.low ||
+
+      candle.open > candle.high ||
+
+      candle.close < candle.low ||
+
+      candle.close > candle.high ||
+
+      candle.volume < 0
+
+    ) {
+
+      throw new Error("Invalid technical candle data");
+
+    }
+
+  }
+
+  const latest = candles.at(-1);
+
+  const previous = candles.at(-2);
 
   const closes = candles.map(c => c.close);
 
-  const latest = candles.at(-1);
-  const previous = candles.at(-2);
+  // ----------------------------------------
+
+  // TREND AND MOMENTUM INDICATORS
+
+  // ----------------------------------------
 
   const ema9 = ema(closes, 9);
+
   const ema20 = ema(closes, 20);
+
   const ema50 = ema(closes, 50);
+
   const ema200 = ema(closes, 200);
 
-  const rsi14 = rsi(closes);
-  const atr14 = atr(candles);
+  const rsi14 = rsi(closes, 14);
 
-  if (!Number.isFinite(atr14) || atr14 <= 0) {
-    throw new Error("Invalid volatility data");
+  const atr14 = atr(candles, 14);
+
+  if (
+
+    !Number.isFinite(ema9) ||
+
+    !Number.isFinite(ema20) ||
+
+    !Number.isFinite(ema50) ||
+
+    !Number.isFinite(rsi14) ||
+
+    !Number.isFinite(atr14) ||
+
+    atr14 <= 0
+
+  ) {
+
+    throw new Error("Invalid technical indicator data");
+
   }
+
+  const trendBias =
+
+    ema20 > ema50
+
+      ? "BULLISH"
+
+      : ema20 < ema50
+
+        ? "BEARISH"
+
+        : "NEUTRAL";
+
+  const longTermBias =
+
+    Number.isFinite(ema200)
+
+      ? latest.close > ema200
+
+        ? "BULLISH"
+
+        : latest.close < ema200
+
+          ? "BEARISH"
+
+          : "NEUTRAL"
+
+      : "UNAVAILABLE";
+
+  // ----------------------------------------
+
+  // LOCAL SUPPORT AND RESISTANCE
+
+  // ----------------------------------------
 
   const recent = candles.slice(-21, -1);
 
   const resistance = Math.max(
+
     ...recent.map(c => c.high)
+
   );
 
   const support = Math.min(
+
     ...recent.map(c => c.low)
+
   );
 
   const averageVolume = average(
+
     recent.map(c => c.volume)
+
   );
 
-  const volumeRatio = averageVolume > 0
-    ? latest.volume / averageVolume
-    : null;
+  const volumeRatio =
+
+    averageVolume > 0
+
+      ? latest.volume / averageVolume
+
+      : null;
+
+  // ----------------------------------------
+
+  // CANDLE STRUCTURE
+
+  // ----------------------------------------
 
   const body = Math.abs(
+
     latest.close - latest.open
+
   );
 
+  const candleRange =
+
+    latest.high - latest.low;
+
   const upperWick =
-    latest.high - Math.max(
-      latest.open,
-      latest.close
-    );
+
+    latest.high -
+
+    Math.max(latest.open, latest.close);
 
   const lowerWick =
+
     Math.min(latest.open, latest.close) -
+
     latest.low;
 
+  const bodyRatio =
+
+    candleRange > 0
+
+      ? body / candleRange
+
+      : 0;
+
+  const bullishCandle =
+
+    latest.close > latest.open;
+
+  const bearishCandle =
+
+    latest.close < latest.open;
+
+  // ----------------------------------------
+
+  // MARKET STRUCTURE
+
+  // ----------------------------------------
+
+  // Exclude the latest candle so a developing
+
+  // structure cannot confirm itself.
+
+  const structureCandles = candles.slice(-80, -1);
+
   const swings = findSwings(
-    candles.slice(-80, -1)
+
+    structureCandles,
+
+    2
+
   );
 
   const lastHigh = swings.highs.at(-1);
+
   const priorHigh = swings.highs.at(-2);
 
   const lastLow = swings.lows.at(-1);
+
   const priorLow = swings.lows.at(-2);
 
   let structure = "RANGING";
 
   if (
-    lastHigh && priorHigh &&
-    lastLow && priorLow
+
+    lastHigh &&
+
+    priorHigh &&
+
+    lastLow &&
+
+    priorLow
+
   ) {
-    if (
-      lastHigh.price > priorHigh.price &&
-      lastLow.price > priorLow.price
-    ) {
-      structure = "BULLISH";
-    }
 
     if (
-      lastHigh.price < priorHigh.price &&
-      lastLow.price < priorLow.price
+
+      lastHigh.price > priorHigh.price &&
+
+      lastLow.price > priorLow.price
+
     ) {
+
+      structure = "BULLISH";
+
+    } else if (
+
+      lastHigh.price < priorHigh.price &&
+
+      lastLow.price < priorLow.price
+
+    ) {
+
       structure = "BEARISH";
+
     }
+
   }
 
+  // ----------------------------------------
+
+  // BREAK OF STRUCTURE
+
+  // ----------------------------------------
+
   const bullishBOS =
+
     !!lastHigh &&
+
     previous.close <= lastHigh.price &&
+
     latest.close > lastHigh.price;
 
   const bearishBOS =
+
     !!lastLow &&
+
     previous.close >= lastLow.price &&
+
     latest.close < lastLow.price;
 
-  const bullishSweep =
-    latest.low < support &&
-    latest.close > support;
+  // CHOCH is an early structural warning.
 
-  const bearishSweep =
-    latest.high > resistance &&
-    latest.close < resistance;
+  // It is not final trade confirmation.
 
   const bullishCHOCH =
+
     structure === "BEARISH" &&
+
     bullishBOS;
 
   const bearishCHOCH =
+
     structure === "BULLISH" &&
+
     bearishBOS;
 
-  const bullishMomentum =
-    latest.close > latest.open &&
-    body >= atr14 * 1.3 &&
-    volumeRatio !== null &&
-    volumeRatio >= 1.2;
+  // ----------------------------------------
 
-  const bearishMomentum =
-    latest.close < latest.open &&
-    body >= atr14 * 1.3 &&
-    volumeRatio !== null &&
-    volumeRatio >= 1.2;
+  // LIQUIDITY REACTION
+
+  // ----------------------------------------
+
+  // These are local range liquidity reactions.
+
+  // The dedicated liquidity engine will later
+
+  // identify equal highs/lows and HTF liquidity.
+
+  const bullishSweep =
+
+    latest.low < support &&
+
+    latest.close > support;
+
+  const bearishSweep =
+
+    latest.high > resistance &&
+
+    latest.close < resistance;
 
   const bullishRejection =
-    lowerWick >= Math.max(body, atr14 * 0.2) &&
-    latest.close > latest.open;
+
+    lowerWick >= Math.max(
+
+      body,
+
+      atr14 * 0.2
+
+    ) &&
+
+    bullishCandle;
 
   const bearishRejection =
-    upperWick >= Math.max(body, atr14 * 0.2) &&
-    latest.close < latest.open;
+
+    upperWick >= Math.max(
+
+      body,
+
+      atr14 * 0.2
+
+    ) &&
+
+    bearishCandle;
+
+  // ----------------------------------------
+
+  // DISPLACEMENT AND MOMENTUM
+
+  // ----------------------------------------
+
+  const strongVolume =
+
+    volumeRatio !== null &&
+
+    volumeRatio >= 1.2;
+
+  const bullishMomentum =
+
+    bullishCandle &&
+
+    body >= atr14 * 1.3 &&
+
+    strongVolume;
+
+  const bearishMomentum =
+
+    bearishCandle &&
+
+    body >= atr14 * 1.3 &&
+
+    strongVolume;
+
+  const bullishDisplacement =
+
+    bullishMomentum &&
+
+    latest.close > previous.high;
+
+  const bearishDisplacement =
+
+    bearishMomentum &&
+
+    latest.close < previous.low;
+
+  // ----------------------------------------
+
+  // INDEPENDENT STRATEGY CANDIDATES
+
+  // ----------------------------------------
 
   const candidates = [];
 
   function add(direction, type, score, reason) {
+
+    if (
+
+      !["LONG", "SHORT"].includes(direction) ||
+
+      !Number.isFinite(score)
+
+    ) {
+
+      return;
+
+    }
+
     candidates.push({
+
       direction,
+
       type,
+
       score,
-      reason
+
+      reason,
+
+      requiresConfirmation: true
+
     });
+
   }
 
-  // Independent reversal strategy
+  // Reversal: early warning, not a confirmed trade.
 
   if (
+
     bullishCHOCH ||
+
     (bullishSweep && bullishRejection)
+
   ) {
+
     add(
+
       "LONG",
+
       "REVERSAL",
-      75,
-      "Bullish structure shift or liquidity rejection"
+
+      bullishCHOCH ? 75 : 72,
+
+      bullishCHOCH
+
+        ? "Bullish CHOCH detected; lower timeframe confirmation required"
+
+        : "Sell-side liquidity reaction with bullish rejection"
+
     );
+
   }
 
   if (
+
     bearishCHOCH ||
+
     (bearishSweep && bearishRejection)
+
   ) {
+
     add(
+
       "SHORT",
+
       "REVERSAL",
-      75,
-      "Bearish structure shift or liquidity rejection"
+
+      bearishCHOCH ? 75 : 72,
+
+      bearishCHOCH
+
+        ? "Bearish CHOCH detected; lower timeframe confirmation required"
+
+        : "Buy-side liquidity reaction with bearish rejection"
+
     );
+
   }
 
-  // Independent breakout strategy
+  // Breakout continuation.
 
   if (
+
     latest.close > resistance &&
+
     previous.close <= resistance &&
-    volumeRatio >= 1.2
+
+    strongVolume &&
+
+    bullishDisplacement
+
   ) {
+
     add(
+
       "LONG",
+
       "BREAKOUT",
-      80,
-      "Resistance broken with elevated volume"
+
+      82,
+
+      "Resistance breakout with bullish displacement and volume"
+
     );
+
   }
 
   if (
+
     latest.close < support &&
+
     previous.close >= support &&
-    volumeRatio >= 1.2
+
+    strongVolume &&
+
+    bearishDisplacement
+
   ) {
+
     add(
+
       "SHORT",
+
       "BREAKOUT",
-      80,
-      "Support broken with elevated volume"
+
+      82,
+
+      "Support breakdown with bearish displacement and volume"
+
     );
+
   }
 
-  // Independent pullback strategy
+  // Trend pullback.
 
   if (
+
     ema20 > ema50 &&
+
     latest.low <= ema20 + atr14 * 0.25 &&
+
     latest.close > ema20 &&
-    latest.close > latest.open &&
+
+    bullishCandle &&
+
     rsi14 > 50
+
   ) {
+
     add(
+
       "LONG",
+
       "PULLBACK",
+
       70,
-      "Bullish trend with EMA retest"
+
+      "Bullish EMA trend with price reclaiming EMA20"
+
     );
+
   }
 
   if (
+
     ema20 < ema50 &&
+
     latest.high >= ema20 - atr14 * 0.25 &&
+
     latest.close < ema20 &&
-    latest.close < latest.open &&
+
+    bearishCandle &&
+
     rsi14 < 50
+
   ) {
+
     add(
+
       "SHORT",
+
       "PULLBACK",
+
       70,
-      "Bearish trend with EMA retest"
+
+      "Bearish EMA trend with price rejecting EMA20"
+
     );
+
   }
 
-  // Independent momentum strategy
+  // Independent momentum continuation.
 
-  if (
-    bullishMomentum &&
-    latest.close > previous.high
-  ) {
+  if (bullishDisplacement) {
+
     add(
+
       "LONG",
+
       "MOMENTUM",
-      70,
-      "Strong bullish displacement candle"
+
+      75,
+
+      "Strong bullish displacement beyond previous candle high"
+
     );
+
   }
 
-  if (
-    bearishMomentum &&
-    latest.close < previous.low
-  ) {
+  if (bearishDisplacement) {
+
     add(
+
       "SHORT",
+
       "MOMENTUM",
-      70,
-      "Strong bearish displacement candle"
+
+      75,
+
+      "Strong bearish displacement beyond previous candle low"
+
     );
+
   }
+
+  // ----------------------------------------
+
+  // HIGHER TIMEFRAME CONTEXT
+
+  // ----------------------------------------
+
+  const validHTFBias = [
+
+    "BULLISH",
+
+    "BEARISH",
+
+    "NEUTRAL",
+
+    "UNAVAILABLE"
+
+  ].includes(htfBias)
+
+    ? htfBias
+
+    : "UNAVAILABLE";
 
   for (const candidate of candidates) {
+
     const aligned =
+
       (
+
         candidate.direction === "LONG" &&
-        htfBias === "BULLISH"
+
+        validHTFBias === "BULLISH"
+
       ) ||
+
       (
+
         candidate.direction === "SHORT" &&
-        htfBias === "BEARISH"
+
+        validHTFBias === "BEARISH"
+
+      );
+
+    const conflicting =
+
+      (
+
+        candidate.direction === "LONG" &&
+
+        validHTFBias === "BEARISH"
+
+      ) ||
+
+      (
+
+        candidate.direction === "SHORT" &&
+
+        validHTFBias === "BULLISH"
+
       );
 
     if (aligned) {
-      candidate.score += 10;
-    } else if (
-      htfBias !== "NEUTRAL" &&
-      htfBias !== "UNAVAILABLE"
-    ) {
-      candidate.score -= 10;
+
+      candidate.score += 8;
+
+      candidate.htfAlignment = "ALIGNED";
+
+    } else if (conflicting) {
+
+      // HTF conflict reduces confidence but does
+
+      // not cancel a genuine reversal candidate.
+
+      candidate.score -= 5;
+
+      candidate.htfAlignment = "CONFLICTING";
+
+    } else {
+
+      candidate.htfAlignment = "NEUTRAL";
+
     }
+
+    candidate.score = Math.max(
+
+      0,
+
+      Math.min(100, candidate.score)
+
+    );
+
   }
 
   candidates.sort(
+
     (a, b) => b.score - a.score
+
   );
 
+  // ----------------------------------------
+
+  // FINAL TECHNICAL INTELLIGENCE OUTPUT
+
+  // ----------------------------------------
+
   return {
+
     status: "AVAILABLE",
+
     price: latest.close,
+
     candleTime: latest.time,
+
     ema9,
+
     ema20,
+
     ema50,
+
     ema200,
+
     rsi: rsi14,
+
     atr: atr14,
+
     support,
+
     resistance,
+
     volumeRatio,
+
+    candleBodyRatio: bodyRatio,
+
+    candleRange,
+
     structure,
-    higherTimeframeBias: htfBias,
+
+    higherTimeframeBias: validHTFBias,
+
+    longTermBias,
+
     bullishBOS,
+
     bearishBOS,
+
     bullishCHOCH,
+
     bearishCHOCH,
+
     bullishSweep,
+
     bearishSweep,
+
     bullishMomentum,
+
     bearishMomentum,
-    fairValueGaps: findFVG(candles.slice(-50)),
+
+    bullishDisplacement,
+
+    bearishDisplacement,
+
+    bullishRejection,
+
+    bearishRejection,
+
+    structureSwings: {
+
+      highs: swings.highs,
+
+      lows: swings.lows
+
+    },
+
+    fairValueGaps: findFVG(
+
+      candles.slice(-50)
+
+    ),
+
     candidates,
-    bias: ema20 > ema50
-      ? "BULLISH"
-      : ema20 < ema50
-        ? "BEARISH"
-        : "NEUTRAL"
+
+    bias: trendBias
+
   };
+
 }
 
 // ========================================
