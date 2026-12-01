@@ -2368,5 +2368,28 @@ updateBacktestSelection();
 loadChart();
 setInterval(loadChart, 30000);
   </script>
+  
+<script>
+if ("Notification" in window && Notification.permission === "default") {
+  Notification.requestPermission();
+}
+
+function sendBrowserAlert(title, message) {
+  if ("Notification" in window &&
+      Notification.permission === "granted") {
+    new Notification(title, {
+      body: message
+    });
+  }
+
+  try {
+    const audio = new Audio(
+      "https://actions.google.com/sounds/v1/alarms/beep_short.ogg"
+    );
+    audio.play().catch(() => {});
+  } catch (error) {}
+}
+</script>
+
 </body>
 </html>
