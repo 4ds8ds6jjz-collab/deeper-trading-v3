@@ -1660,18 +1660,6 @@ async function updatePendingSetupEngine(symbol) {
     pendingSetups.set(key, setup);
   }
 
-    if (
-      setup.symbol !== symbol ||
-      setup.stage === "PULLBACK_CONFIRMED"
-    ) {
-      continue;
-    }
-
-    confirmPendingStructure(setup, fiveCandles);
-
-    pendingSetups.set(key, setup);
-  }
-
   // Prevent unlimited storage
   while (pendingSetups.size > 500) {
     const oldestKey = pendingSetups.keys().next().value;
