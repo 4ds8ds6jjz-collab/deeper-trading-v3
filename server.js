@@ -1945,7 +1945,10 @@ function registerSignal(
     createdAt: now(),
     expiresAt: now() + TIMEFRAMES[interval] * 24,
     candleTime,
-    status: "ACTIVE"
+    status: "ACTIVE",
+        entryAlertStatus: "WAITING",
+    entryApproachAlertSent: false,
+    entryMissedAlertSent: false
   };
 
   signals.set(key, signal);
@@ -2129,6 +2132,127 @@ const independentStrategies =
     note: "Research output, not verified win probability"
   };
 }
+
+let signalMonitorRunning = false;
+
+
+async function monitorActiveSignals() {
+  if (signalMonitorRunning) return;
+
+  signalMonitorRunning = true;
+
+  try {
+    const activeSignals = [...signals.values()]
+      .filter(signal => signal.status === "ACTIVE");
+
+    const groups = new Map();
+
+    for (const signal of activeSignals) {
+      const key = `${signal.symbol}:${signal.interval}`;
+
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(signal);
+    }
+
+    for (const group of groups.values()) {
+      const first = group[0];
+
+      try {
+        const [candles, price] = await Promise.all([
+          getCandles(first.symbol, first.interval, 250),
+          getTicker(first.symbol)
+        ]);
+
+        const currentPrice = Number(price);
+        if (!Number.isFinite(currentPrice) || currentPrice <= 0) continue;
+
+        for (const signal of group) {
+          const previousStatus = signal.status;
+          const entry = Number(signal.entry);
+
+          if (signal.status === "ACTIVE" &&
+              Number.isFinite(entry) && entry > 0) {
+
+            const isLong = signal.direction === "LONG";
+            const distance = Math.abs(currentPrice - entry) / entry;
+
+            // Entry reached
+            const reached = isLong
+              ? currentPrice <= entry
+              : currentPrice >= entry;
+
+            // Entry missed: price moves away from entry
+            const missed = isLong
+              ? currentPrice >= entry * 1.005
+              : currentPrice <= entry * 0.995;
+
+            // Entry approaching: within 0.15%
+            const approaching = distance <= 0.0015;
+
+            if (reached && signal.entryAlertStatus !== "REACHED") {
+              signal.entryAlertStatus = "REACHED";
+
+              sendTelegram(
+                `🎯 DTI ENTRY REACHED\n` +
+                `${signal.symbol} | ${signal.interval}\n` +
+                `${signal.direction}\n` +
+                `Entry: ${entry}\n` +
+                `Current: ${currentPrice}`
+              ).catch(() => {});
+
+            } else if (
+              missed &&
+              signal.entryAlertStatus !== "REACHED" &&
+              signal.entryAlertStatus !== "MISSED"
+            ) {
+              signal.entryAlertStatus = "MISSED";
+
+              sendTelegram(
+                `⚠️ DTI ENTRY MISSED\n` +
+                `${signal.symbol} | ${signal.interval}\n` +
+                `${signal.direction}\n` +
+                `Entry: ${entry}\n` +
+                `Current: ${currentPrice}`
+              ).catch(() => {});
+
+            } else if (
+              approaching &&
+              signal.entryAlertStatus === "WAITING"
+            ) {
+              signal.entryAlertStatus = "APPROACHING";
+
+              sendTelegram(
+                `🔔 DTI ENTRY APPROACHING\n` +
+                `${signal.symbol} | ${signal.interval}\n` +
+                `${signal.direction}\n` +
+                `Entry: ${entry}\n` +
+                `Current: ${currentPrice}`
+              ).catch(() => {});
+            }
+          }
+
+          await gradeSignal(signal, candles, currentPrice, null);
+
+          if (signal.status !== previousStatus) {
+            sendTelegram(
+              `DTI ${signal.symbol} ${signal.interval}\n` +
+              `${signal.direction}: ${signal.status}`
+            ).catch(() => {});
+          }
+        }
+      } catch (error) {
+        // Retry on the next monitoring cycle.
+      }
+    }
+  } finally {
+    signalMonitorRunning = false;
+  }
+}
+
+setInterval(() => {
+  monitorActiveSignals().catch(() => {});
+}, 15000);
+
 // ========================================
 // RULE-BASED STRATEGY BUILDER
 // ========================================
