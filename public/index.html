@@ -2389,6 +2389,37 @@ function sendBrowserAlert(title, message) {
     audio.play().catch(() => {});
   } catch (error) {}
 }
+let lastBrowserAlertId = 0;
+
+async function pollBrowserAlerts() {
+  try {
+    const response = await fetch(
+      "/api/alerts?after=" + lastBrowserAlertId,
+      { cache: "no-store" }
+    );
+
+    if (!response.ok) return;
+
+    const data = await response.json();
+
+    for (const alert of data.alerts || []) {
+      lastBrowserAlertId = Math.max(
+        lastBrowserAlertId,
+        alert.id
+      );
+
+      sendBrowserAlert(
+        alert.title,
+        alert.message
+      );
+    }
+  } catch (error) {
+    // Retry on next poll
+  }
+}
+
+pollBrowserAlerts();
+setInterval(pollBrowserAlerts, 5000);
 </script>
 
 </body>
