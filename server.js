@@ -523,6 +523,7 @@ function findFVG(candles) {
 
   return gaps.slice(-5);
 }
+
 function getValidationStatus(
   setupCandles,
   validationCandles,
@@ -611,6 +612,7 @@ function getValidationStatus(
     reason: "Unknown signal direction"
   };
 }
+
 
 function higherBias(candles) {
   if (candles.length < 50) {
@@ -1919,6 +1921,7 @@ async function gradeSignal(signal, candles, livePrice, technical) {
 
   return signal;
 }
+  
 function registerSignal(
   symbol,
   interval,
