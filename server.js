@@ -728,16 +728,31 @@ async function getTicker(symbol) {
   return price;
 }
 
-// ========================================
-// TECHNICAL INDICATORS
-// ========================================
+
+ // ========================================
+ // TECHNICAL INDICATORS
+ // ========================================
+
+function validNumberArray(values) {
+  return (
+    Array.isArray(values) &&
+    values.every(Number.isFinite)
+  );
+}
 
 function ema(values, period) {
-  if (values.length < period) {
+  if (
+    !validNumberArray(values) ||
+    !Number.isInteger(period) ||
+    period < 1 ||
+    values.length < period
+  ) {
     return null;
   }
 
-  let result = average(values.slice(0, period));
+  let result = average(
+    values.slice(0, period)
+  );
 
   const multiplier = 2 / (period + 1);
 
@@ -747,11 +762,18 @@ function ema(values, period) {
       result * (1 - multiplier);
   }
 
-  return result;
+  return Number.isFinite(result)
+    ? result
+    : null;
 }
 
 function rsi(values, period = 14) {
-  if (values.length <= period) {
+  if (
+    !validNumberArray(values) ||
+    !Number.isInteger(period) ||
+    period < 2 ||
+    values.length <= period
+  ) {
     return null;
   }
 
@@ -772,12 +794,12 @@ function rsi(values, period = 14) {
     const change = values[i] - values[i - 1];
 
     gain =
-      (gain * (period - 1) + Math.max(change, 0))
-      / period;
+      (gain * (period - 1) +
+        Math.max(change, 0)) / period;
 
     loss =
-      (loss * (period - 1) + Math.max(-change, 0))
-      / period;
+      (loss * (period - 1) +
+        Math.max(-change, 0)) / period;
   }
 
   if (gain === 0 && loss === 0) {
@@ -788,42 +810,86 @@ function rsi(values, period = 14) {
     return 100;
   }
 
-  return 100 - 100 / (1 + gain / loss);
+  if (gain === 0) {
+    return 0;
+  }
+
+  const result =
+    100 - 100 / (1 + gain / loss);
+
+  return Number.isFinite(result)
+    ? result
+    : null;
 }
 
 function atr(candles, period = 14) {
+  if (
+    !Array.isArray(candles) ||
+    !Number.isInteger(period) ||
+    period < 1 ||
+    candles.length < period + 1
+  ) {
+    return null;
+  }
+
   const ranges = [];
 
   for (let i = 1; i < candles.length; i++) {
     const current = candles[i];
     const previous = candles[i - 1];
 
-    ranges.push(
-      Math.max(
-        current.high - current.low,
-        Math.abs(current.high - previous.close),
-        Math.abs(current.low - previous.close)
-      )
+    if (
+      !current ||
+      !previous ||
+      ![
+        current.high,
+        current.low,
+        previous.close
+      ].every(Number.isFinite)
+    ) {
+      return null;
+    }
+
+    const trueRange = Math.max(
+      current.high - current.low,
+      Math.abs(current.high - previous.close),
+      Math.abs(current.low - previous.close)
     );
+
+    if (!Number.isFinite(trueRange)) {
+      return null;
+    }
+
+    ranges.push(trueRange);
   }
 
-  if (ranges.length < period) {
-    return null;
-  }
-
-  let result = average(ranges.slice(0, period));
+  let result = average(
+    ranges.slice(0, period)
+  );
 
   for (let i = period; i < ranges.length; i++) {
     result =
-      (result * (period - 1) + ranges[i]) / period;
+      (result * (period - 1) + ranges[i]) /
+      period;
   }
 
-  return result;
+  return Number.isFinite(result)
+    ? result
+    : null;
 }
 
 function findSwings(candles, strength = 2) {
   const highs = [];
   const lows = [];
+
+  if (
+    !Array.isArray(candles) ||
+    !Number.isInteger(strength) ||
+    strength < 1 ||
+    candles.length < strength * 2 + 1
+  ) {
+    return { highs, lows };
+  }
 
   for (
     let i = strength;
@@ -832,36 +898,66 @@ function findSwings(candles, strength = 2) {
   ) {
     const candle = candles[i];
 
-    let high = true;
-    let low = true;
+    if (
+      !candle ||
+      !Number.isFinite(candle.high) ||
+      !Number.isFinite(candle.low)
+    ) {
+      continue;
+    }
+
+    let isHigh = true;
+    let isLow = true;
 
     for (let j = 1; j <= strength; j++) {
+      const left = candles[i - j];
+      const right = candles[i + j];
+
       if (
-        candle.high <= candles[i - j].high ||
-        candle.high <= candles[i + j].high
+        !left ||
+        !right ||
+        !Number.isFinite(left.high) ||
+        !Number.isFinite(right.high) ||
+        !Number.isFinite(left.low) ||
+        !Number.isFinite(right.low)
       ) {
-        high = false;
+        isHigh = false;
+        isLow = false;
+        break;
       }
 
       if (
-        candle.low >= candles[i - j].low ||
-        candle.low >= candles[i + j].low
+        candle.high <= left.high ||
+        candle.high <= right.high
       ) {
-        low = false;
+        isHigh = false;
+      }
+
+      if (
+        candle.low >= left.low ||
+        candle.low >= right.low
+      ) {
+        isLow = false;
       }
     }
 
-    if (high) {
+    const confirmationCandle = candles[i + strength];
+
+    if (isHigh) {
       highs.push({
         time: candle.time,
-        price: candle.high
+        price: candle.high,
+        index: i,
+        confirmationTime: confirmationCandle.time
       });
     }
 
-    if (low) {
+    if (isLow) {
       lows.push({
         time: candle.time,
-        price: candle.low
+        price: candle.low,
+        index: i,
+        confirmationTime: confirmationCandle.time
       });
     }
   }
@@ -872,25 +968,86 @@ function findSwings(candles, strength = 2) {
 function findFVG(candles) {
   const gaps = [];
 
+  if (
+    !Array.isArray(candles) ||
+    candles.length < 3
+  ) {
+    return gaps;
+  }
+
   for (let i = 2; i < candles.length; i++) {
     const first = candles[i - 2];
+    const middle = candles[i - 1];
     const third = candles[i];
 
+    if (
+      !first ||
+      !middle ||
+      !third ||
+      ![
+        first.high,
+        first.low,
+        middle.open,
+        middle.close,
+        third.high,
+        third.low
+      ].every(Number.isFinite)
+    ) {
+      continue;
+    }
+
+    const middleRange =
+      middle.high - middle.low;
+
+    const middleBody =
+      Math.abs(middle.close - middle.open);
+
+    const displacementRatio =
+      middleRange > 0
+        ? middleBody / middleRange
+        : 0;
+
+    // Bullish Fair Value Gap
     if (third.low > first.high) {
+      const low = first.high;
+      const high = third.low;
+
       gaps.push({
         direction: "LONG",
-        low: first.high,
-        high: third.low,
-        time: third.time
+        low,
+        high,
+        midpoint: (low + high) / 2,
+        size: high - low,
+        time: third.time,
+        displacementRatio,
+        quality:
+          middle.close > middle.open &&
+          displacementRatio >= 0.5
+            ? "STRONG"
+            : "NORMAL",
+        status: "UNMITIGATED"
       });
     }
 
+    // Bearish Fair Value Gap
     if (third.high < first.low) {
+      const low = third.high;
+      const high = first.low;
+
       gaps.push({
         direction: "SHORT",
-        low: third.high,
-        high: first.low,
-        time: third.time
+        low,
+        high,
+        midpoint: (low + high) / 2,
+        size: high - low,
+        time: third.time,
+        displacementRatio,
+        quality:
+          middle.close < middle.open &&
+          displacementRatio >= 0.5
+            ? "STRONG"
+            : "NORMAL",
+        status: "UNMITIGATED"
       });
     }
   }
@@ -916,87 +1073,140 @@ function getValidationStatus(
     };
   }
 
+  if (
+    direction !== "LONG" &&
+    direction !== "SHORT"
+  ) {
+    return {
+      status: "INVALID_DIRECTION",
+      valid: false,
+      reason: "Unknown signal direction"
+    };
+  }
+
+  const setupLast =
+    setupCandles[setupCandles.length - 1];
+
+  const latest =
+    validationCandles[validationCandles.length - 1];
+
+  const previous =
+    validationCandles[validationCandles.length - 2];
+
+  if (
+    !setupLast ||
+    !latest ||
+    !previous ||
+    !Number.isFinite(setupLast.time) ||
+    !Number.isFinite(latest.close) ||
+    !Number.isFinite(previous.close)
+  ) {
+    return {
+      status: "INVALID_DATA",
+      valid: false,
+      reason: "Invalid setup or validation candle"
+    };
+  }
+
+  // Only use structure confirmed before the setup formed.
+  const historicalCandles =
+    validationCandles.filter(
+      candle => candle.time <= setupLast.time
+    );
+
+  if (historicalCandles.length < 5) {
+    return {
+      status: "NO_STRUCTURE",
+      valid: false,
+      reason: "Insufficient pre-setup validation structure"
+    };
+  }
+
   const swings = findSwings(
-    validationCandles.slice(0, -2),
+    historicalCandles,
     2
   );
 
-  const latest = validationCandles.at(-1);
-  const previous = validationCandles.at(-2);
+  let reference = null;
 
   if (direction === "LONG") {
-    const lastLow = swings.lows.at(-1);
+    reference = swings.lows.at(-1);
+  } else {
+    reference = swings.highs.at(-1);
+  }
 
-    if (!lastLow) {
-      return {
-        status: "NO_STRUCTURE",
-        valid: false,
-        reason: "No confirmed validation swing low"
-      };
-    }
-
-    const broken =
-      previous.close >= lastLow.price &&
-      latest.close < lastLow.price;
-
+  if (!reference) {
     return {
-      status: broken
-        ? "STRUCTURE_BROKEN"
-        : "STRUCTURE_INTACT",
-      valid: !broken,
-      referenceLevel: lastLow.price,
-      validationClose: latest.close,
-      reason: broken
-        ? "Confirmed bearish structure break"
-        : "Bullish structure remains intact"
+      status: "NO_STRUCTURE",
+      valid: false,
+      reason: "No confirmed pre-setup swing available"
     };
   }
 
-  if (direction === "SHORT") {
-    const lastHigh = swings.highs.at(-1);
+  const broken =
+    direction === "LONG"
+      ? latest.close < reference.price
+      : latest.close > reference.price;
 
-    if (!lastHigh) {
-      return {
-        status: "NO_STRUCTURE",
-        valid: false,
-        reason: "No confirmed validation swing high"
-      };
-    }
-
-    const broken =
-      previous.close <= lastHigh.price &&
-      latest.close > lastHigh.price;
-
-    return {
-      status: broken
-        ? "STRUCTURE_BROKEN"
-        : "STRUCTURE_INTACT",
-      valid: !broken,
-      referenceLevel: lastHigh.price,
-      validationClose: latest.close,
-      reason: broken
-        ? "Confirmed bullish structure break"
-        : "Bearish structure remains intact"
-    };
-  }
+  const previousBroken =
+    direction === "LONG"
+      ? previous.close < reference.price
+      : previous.close > reference.price;
 
   return {
-    status: "INVALID_DIRECTION",
-    valid: false,
-    reason: "Unknown signal direction"
+    status: broken
+      ? "STRUCTURE_BROKEN"
+      : "STRUCTURE_INTACT",
+
+    valid: !broken,
+
+    referenceLevel: reference.price,
+
+    referenceTime: reference.time,
+
+    confirmationTime: reference.confirmationTime,
+
+    validationClose: latest.close,
+
+    previousClose: previous.close,
+
+    breakDetected: broken,
+
+    reason: broken
+      ? direction === "LONG"
+        ? "Bearish close below pre-setup validation swing low"
+        : "Bullish close above pre-setup validation swing high"
+      : direction === "LONG"
+        ? "Pre-setup bullish validation structure remains intact"
+        : "Pre-setup bearish validation structure remains intact"
   };
 }
 
-
 function higherBias(candles) {
-  if (candles.length < 50) {
+  if (
+    !Array.isArray(candles) ||
+    candles.length < 50
+  ) {
     return "UNAVAILABLE";
   }
 
-  const closes = candles.map(c => c.close);
+  const closes = candles.map(
+    candle => candle.close
+  );
+
+  if (!validNumberArray(closes)) {
+    return "UNAVAILABLE";
+  }
 
   const fast = ema(closes, 20);
   const slow = ema(closes, 50);
+
+  if (
+    !Number.isFinite(fast) ||
+    !Number.isFinite(slow)
+  ) {
+    return "UNAVAILABLE";
+  }
 
   if (fast > slow) {
     return "BULLISH";
