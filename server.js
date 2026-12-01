@@ -1352,6 +1352,112 @@ function detectPendingSetupTrigger(
   return null;
 }
 
+function confirmPendingStructure(setup, candles) {
+  if (
+    !setup ||
+    !Array.isArray(candles) ||
+    candles.length < 60
+  ) {
+    return null;
+  }
+
+  const latest = candles.at(-1);
+  const previous = candles.at(-2);
+  const volatility = atr(candles);
+
+  if (!Number.isFinite(volatility) || volatility <= 0) {
+    return setup;
+  }
+
+  // Liquidity sweep ke baad BOS confirmation
+  if (setup.stage === "SWEEP_DETECTED") {
+    const swings = findSwings(
+      candles.slice(0, -1),
+      2
+    );
+
+    if (setup.direction === "LONG") {
+      const swing = swings.highs
+        .filter(s => s.time > setup.candleTime)
+        .at(-1);
+
+      if (
+        swing &&
+        previous.close <= swing.price &&
+        latest.close > swing.price
+      ) {
+        setup.stage = "BOS_CONFIRMED";
+        setup.brokenLevel = swing.price;
+        setup.bosTime = latest.time;
+      }
+    }
+
+    if (setup.direction === "SHORT") {
+      const swing = swings.lows
+        .filter(s => s.time > setup.candleTime)
+        .at(-1);
+
+      if (
+        swing &&
+        previous.close >= swing.price &&
+        latest.close < swing.price
+      ) {
+        setup.stage = "BOS_CONFIRMED";
+        setup.brokenLevel = swing.price;
+        setup.bosTime = latest.time;
+      }
+    }
+
+    return setup;
+  }
+
+  // Breakout ya BOS ke baad pullback retest
+  if (
+    setup.stage === "BOS_CONFIRMED" ||
+    setup.stage === "BREAKOUT_DETECTED"
+  ) {
+    if (
+      setup.stage === "BOS_CONFIRMED" &&
+      latest.time <= setup.bosTime
+    ) {
+      return setup;
+    }
+
+    const level = setup.brokenLevel ??
+      setup.triggerPrice;
+
+    const tolerance = volatility * 0.15;
+
+    if (setup.direction === "LONG") {
+      const retest =
+        latest.low <= level + tolerance &&
+        latest.close > level &&
+        latest.close > latest.open;
+
+      if (retest) {
+        setup.stage = "PULLBACK_CONFIRMED";
+        setup.pullbackTime = latest.time;
+        setup.entryReference = latest.close;
+      }
+    }
+
+    if (setup.direction === "SHORT") {
+      const retest =
+        latest.high >= level - tolerance &&
+        latest.close < level &&
+        latest.close < latest.open;
+
+      if (retest) {
+        setup.stage = "PULLBACK_CONFIRMED";
+        setup.pullbackTime = latest.time;
+        setup.entryReference = latest.close;
+      }
+    }
+  }
+
+  return setup;
+}
+
 // ========================================
 // ADVANCE OPPORTUNITY PLANNING
 // ========================================
