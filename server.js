@@ -3305,19 +3305,35 @@ async function updatePendingSetupEngine(symbol) {
   );
 }
 
-// ========================================
-// ADVANCE OPPORTUNITY PLANNING
-// ========================================
 
-function buildScenarios(technical, price) {
+ // ========================================
+ // ADVANCE OPPORTUNITY PLANNING
+ // ========================================
+
+function buildScenarios(technical, price, candles = []) {
+  if (
+    !technical ||
+    !Number.isFinite(price) ||
+    price <= 0 ||
+    !Number.isFinite(technical.atr) ||
+    technical.atr <= 0
+  ) {
+    return [];
+  }
+
   const volatility = technical.atr;
 
   function scenario(direction, trigger, type) {
+    if (!Number.isFinite(trigger) || trigger <= 0) {
+      return null;
+    }
+
     const levels = createLevels(
       direction,
       trigger,
       technical,
-      type
+      type,
+      { candles }
     );
 
     if (!levels) {
@@ -3329,56 +3345,96 @@ function buildScenarios(technical, price) {
       type,
       status: "AWAITING_CONFIRMATION",
       trigger: round(trigger, 6),
+
       entryZoneLow: round(
         trigger - volatility * 0.15,
         6
       ),
+
       entryZoneHigh: round(
         trigger + volatility * 0.15,
         6
       ),
+
       ...levels,
+
       distancePercent: round(
         Math.abs(trigger - price) / price * 100
       ),
+
       condition: direction === "LONG"
-        ? "Wait for bullish confirmation at trigger"
-        : "Wait for bearish confirmation at trigger"
+        ? "Wait for bullish structure confirmation"
+        : "Wait for bearish structure confirmation"
     };
   }
 
-  return [
-    scenario(
-      "LONG",
-      technical.resistance + volatility * 0.1,
-      "BREAKOUT"
-    ),
-    scenario(
-      "SHORT",
-      technical.support - volatility * 0.1,
-      "BREAKOUT"
-    ),
-    scenario(
-      technical.bias === "BULLISH"
-        ? "LONG"
-        : "SHORT",
-      technical.ema20,
-      "PULLBACK"
-    )
-  ].filter(Boolean);
+  const scenarios = [];
+
+  if (Number.isFinite(technical.resistance)) {
+    scenarios.push(
+      scenario(
+        "LONG",
+        technical.resistance + volatility * 0.1,
+        "BREAKOUT"
+      )
+    );
+  }
+
+  if (Number.isFinite(technical.support)) {
+    scenarios.push(
+      scenario(
+        "SHORT",
+        technical.support - volatility * 0.1,
+        "BREAKOUT"
+      )
+    );
+  }
+
+  if (
+    technical.bias === "BULLISH" &&
+    Number.isFinite(technical.ema20)
+  ) {
+    scenarios.push(
+      scenario(
+        "LONG",
+        technical.ema20,
+        "PULLBACK"
+      )
+    );
+  }
+
+  if (
+    technical.bias === "BEARISH" &&
+    Number.isFinite(technical.ema20)
+  ) {
+    scenarios.push(
+      scenario(
+        "SHORT",
+        technical.ema20,
+        "PULLBACK"
+      )
+    );
+  }
+
+  return scenarios.filter(Boolean);
 }
 
+
 // ========================================
-// COMBINED DECISION ENGINE
+// INDEPENDENT STRATEGY ENGINE
 // ========================================
 
 function buildIndependentStrategies(candles, technical) {
-  if (!Array.isArray(candles) || candles.length < 50) {
+  if (
+    !Array.isArray(candles) ||
+    candles.length < 50 ||
+    !technical
+  ) {
     return [];
   }
 
-  const last = candles[candles.length - 1];
-  const previous = candles[candles.length - 2];
+  const last = candles.at(-1);
+  const previous = candles.at(-2);
 
   const price = last.close;
   const atrValue = technical.atr;
@@ -3409,6 +3465,7 @@ function buildIndependentStrategies(candles, technical) {
   }
 
   // 1. EMA TREND
+
   if (
     Number.isFinite(ema20) &&
     Number.isFinite(ema50)
@@ -3432,14 +3489,16 @@ function buildIndependentStrategies(candles, technical) {
     }
   }
 
-  // 2. RSI REVERSAL
+  // 2. RSI EXTREME
+  // RSI alone is not sufficient to confirm reversal.
+
   if (Number.isFinite(rsiValue)) {
     if (rsiValue <= 30) {
       addSignal(
         "RSI_REVERSAL",
         "LONG",
-        "RSI oversold condition",
-        65
+        "RSI oversold: reversal watch",
+        55
       );
     }
 
@@ -3447,13 +3506,14 @@ function buildIndependentStrategies(candles, technical) {
       addSignal(
         "RSI_REVERSAL",
         "SHORT",
-        "RSI overbought condition",
-        65
+        "RSI overbought: reversal watch",
+        55
       );
     }
   }
 
   // 3. MOMENTUM
+
   if (Number.isFinite(previous.close)) {
     if (
       price > previous.close &&
@@ -3481,13 +3541,15 @@ function buildIndependentStrategies(candles, technical) {
   }
 
   // 4. SUPPORT / RESISTANCE BREAKOUT
+
   const resistance = technical.resistance;
   const support = technical.support;
 
   if (
     Number.isFinite(resistance) &&
     previous.close <= resistance &&
-    price > resistance
+    price > resistance &&
+    price > last.open
   ) {
     addSignal(
       "RESISTANCE_BREAKOUT",
@@ -3500,7 +3562,8 @@ function buildIndependentStrategies(candles, technical) {
   if (
     Number.isFinite(support) &&
     previous.close >= support &&
-    price < support
+    price < support &&
+    price < last.open
   ) {
     addSignal(
       "SUPPORT_BREAKDOWN",
@@ -3513,8 +3576,19 @@ function buildIndependentStrategies(candles, technical) {
   return signals;
 }
 
+
+// ========================================
+// MULTI-TIMEFRAME ANALYSIS
+// ========================================
+
 async function buildMultiTimeframeAnalysis(symbol) {
-  const timeframes = ["1d", "4h", "1h", "15m", "5m"];
+  const timeframes = [
+    "1d",
+    "4h",
+    "1h",
+    "15m",
+    "5m"
+  ];
 
   const higherTimeframes = {
     "1d": "1d",
@@ -3551,11 +3625,14 @@ async function buildMultiTimeframeAnalysis(symbol) {
         status: "DATA_UNAVAILABLE",
         strategies: []
       };
+
       continue;
     }
 
     try {
-      const higherInterval = higherTimeframes[interval];
+      const higherInterval =
+        higherTimeframes[interval];
+
       const higherCandles =
         candleMap[higherInterval] || candles;
 
@@ -3568,6 +3645,7 @@ async function buildMultiTimeframeAnalysis(symbol) {
         status: "AVAILABLE",
         marketBias: technical.bias,
         marketStructure: technical.structure,
+
         strategies: buildIndependentStrategies(
           candles,
           technical
@@ -3584,19 +3662,29 @@ async function buildMultiTimeframeAnalysis(symbol) {
   return analysis;
 }
 
+
+// ========================================
+// CONFLUENCE SUMMARY
+// ========================================
+
 function buildConfluenceSummary(multiTimeframe) {
   const longFactors = [];
   const shortFactors = [];
 
   const marketBiases = {};
 
-  for (const [timeframe, data] of Object.entries(multiTimeframe)) {
+  for (
+    const [timeframe, data] of
+    Object.entries(multiTimeframe || {})
+  ) {
     marketBiases[timeframe] =
       data.status === "AVAILABLE"
         ? data.marketBias
         : "UNAVAILABLE";
 
-    if (data.status !== "AVAILABLE") continue;
+    if (data.status !== "AVAILABLE") {
+      continue;
+    }
 
     if (data.marketBias === "BULLISH") {
       longFactors.push(`${timeframe} bullish`);
@@ -3613,7 +3701,20 @@ function buildConfluenceSummary(multiTimeframe) {
     marketBiases
   };
 }
-function multiTimeframeGate(confluence, interval, direction) {
+
+
+// ========================================
+// FLEXIBLE MULTI-TIMEFRAME GATE
+// ========================================
+
+function multiTimeframeGate(
+  confluence,
+  interval,
+  direction
+) {
+  const biases =
+    confluence?.marketBiases || {};
+
   const requiredTimeframes = {
     "1m": ["1d", "4h", "1h"],
     "5m": ["1d", "4h", "1h"],
@@ -3624,63 +3725,53 @@ function multiTimeframeGate(confluence, interval, direction) {
     "1d": []
   };
 
-  const required = requiredTimeframes[interval] || [];
-  const biases = confluence?.marketBiases || {};
-
-  if (!required.length) {
-    return { allowed: true, reason: null };
-  }
+  const required =
+    requiredTimeframes[interval] || [];
 
   const available = required
     .map(timeframe => biases[timeframe])
-    .filter(bias =>
-      bias === "BULLISH" || bias === "BEARISH"
+    .filter(value =>
+      value === "BULLISH" ||
+      value === "BEARISH"
     );
 
-  if (!available.length) {
-    return {
-      allowed: false,
-      reason: "Higher timeframe data unavailable"
-    };
+  const bullishCount = available.filter(
+    value => value === "BULLISH"
+  ).length;
+
+  const bearishCount = available.filter(
+    value => value === "BEARISH"
+  ).length;
+
+  let context = "MIXED";
+
+  if (bullishCount > bearishCount) {
+    context = "BULLISH";
+  } else if (bearishCount > bullishCount) {
+    context = "BEARISH";
   }
 
-  const hasBullish = available.includes("BULLISH");
-  const hasBearish = available.includes("BEARISH");
+  const aligned =
+    (direction === "LONG" && context === "BULLISH") ||
+    (direction === "SHORT" && context === "BEARISH");
 
-  if (hasBullish && hasBearish) {
-    return {
-      allowed: false,
-      reason: "Higher timeframe trend conflict"
-    };
-  }
+  return {
+    allowed: true,
+    context,
+    aligned,
 
-  if (direction === "LONG" && hasBearish) {
-    return {
-      allowed: false,
-      reason: "LONG blocked: higher timeframe bearish"
-    };
-  }
-
-  if (direction === "SHORT" && hasBullish) {
-    return {
-      allowed: false,
-      reason: "SHORT blocked: higher timeframe bullish"
-    };
-  }
-
-  const aligned = direction === "LONG"
-    ? hasBullish
-    : hasBearish;
-
-  if (!aligned) {
-    return {
-      allowed: false,
-      reason: "No aligned higher timeframe trend"
-    };
-  }
-
-  return { allowed: true, reason: null };
+    reason: aligned
+      ? "Higher timeframe aligned"
+      : context === "MIXED"
+        ? "Higher timeframe mixed or unavailable"
+        : "Counter-trend opportunity: confirmation required"
+  };
 }
+
+
+// ========================================
+// CENTRAL DECISION ENGINE
+// ========================================
 
 function decide(
   technical,
@@ -3688,19 +3779,46 @@ function decide(
   price,
   mode,
   confluence = null,
-  interval = null
+  interval = null,
+  candles = []
 ) {
+  if (
+    !technical ||
+    !Number.isFinite(price) ||
+    price <= 0 ||
+    !Number.isFinite(technical.atr) ||
+    technical.atr <= 0
+  ) {
+    return {
+      direction: "WAIT",
+      setupType: null,
+      reason: "Market data unavailable",
+      scenarios: []
+    };
+  }
+
   const scenarios = buildScenarios(
     technical,
-    price
+    price,
+    candles
   );
 
-  const candidates = technical.candidates.map(
-    candidate => ({ ...candidate })
-  );
+  const candidates = Array.isArray(technical.candidates)
+    ? technical.candidates.map(candidate => ({
+        ...candidate,
+        score: Number.isFinite(candidate.score)
+          ? candidate.score
+          : 0
+      }))
+    : [];
+
+  // Market flow is supporting evidence only.
 
   for (const candidate of candidates) {
-    if (flow.status === "AVAILABLE") {
+    if (
+      flow?.status === "AVAILABLE" &&
+      ["BULLISH", "BEARISH"].includes(flow.bias)
+    ) {
       const aligned =
         (
           candidate.direction === "LONG" &&
@@ -3726,44 +3844,28 @@ function decide(
       }
 
       if (opposed) {
-        candidate.score -= 15;
+        candidate.score -= 10;
       }
     }
-  }
 
-    let mtfBlockedReason = null;
+    // HTF context never automatically blocks reversal.
 
-  if (confluence && interval) {
-    const originalCandidateCount = candidates.length;
+    if (confluence && interval) {
+      const gate = multiTimeframeGate(
+        confluence,
+        interval,
+        candidate.direction
+      );
 
-    const eligibleCandidates = candidates.filter(
-      candidate => {
-        const gate = multiTimeframeGate(
-          confluence,
-          interval,
-          candidate.direction
-        );
+      candidate.higherTimeframeContext =
+        gate.context;
 
-        if (!gate.allowed) {
-          mtfBlockedReason = gate.reason;
-        }
+      candidate.higherTimeframeAligned =
+        gate.aligned;
 
-        return gate.allowed;
+      if (!gate.aligned) {
+        candidate.score -= 3;
       }
-    );
-
-    candidates.splice(
-      0,
-      candidates.length,
-      ...eligibleCandidates
-    );
-
-    if (originalCandidateCount > 0 && candidates.length === 0) {
-      mtfBlockedReason =
-        mtfBlockedReason ||
-        "No candidate aligned with higher timeframe";
-    } else {
-      mtfBlockedReason = null;
     }
   }
 
@@ -3775,16 +3877,14 @@ function decide(
 
   const opposite = best
     ? candidates.find(
-      item => item.direction !== best.direction
-    )
+        item => item.direction !== best.direction
+      )
     : null;
 
   const threshold =
     mode === "BEST_SETUP" ? 80 : 70;
 
- let reason =
-  mtfBlockedReason ||
-  "No confirmed technical opportunity";
+  let reason = "No confirmed technical opportunity";
 
   if (
     best &&
@@ -3793,8 +3893,13 @@ function decide(
   ) {
     reason = "Conflicting technical strategies";
   } else if (best && best.score >= threshold) {
+    const referencePrice =
+      Number.isFinite(technical.price)
+        ? technical.price
+        : price;
+
     const distance = Math.abs(
-      price - technical.price
+      price - referencePrice
     );
 
     if (distance > technical.atr * 0.75) {
@@ -3804,15 +3909,29 @@ function decide(
         best.direction,
         price,
         technical,
-        best.type
+        best.type || best.strategy,
+        { candles }
       );
 
       if (levels) {
         return {
           direction: best.direction,
-          setupType: best.type,
+
+          setupType:
+            best.type ||
+            best.strategy ||
+            "TECHNICAL_SETUP",
+
           score: Math.min(best.score, 100),
           reason: best.reason,
+
+          higherTimeframeContext:
+            best.higherTimeframeContext ||
+            "UNAVAILABLE",
+
+          higherTimeframeAligned:
+            best.higherTimeframeAligned ?? null,
+
           ...levels,
           scenarios
         };
@@ -3832,13 +3951,17 @@ function decide(
     stopLoss: null,
     takeProfit1: null,
     takeProfit2: null,
+    takeProfit3: null,
+    takeProfit4: null,
     riskReward: null,
     reason,
     scenarios
   };
 }
 
-// ========================================
+
+
+ // ========================================
 // SIGNAL ACCOUNTABILITY
 // ========================================
 
@@ -3866,73 +3989,233 @@ async function sendTelegram(message) {
     );
 
     return true;
-  } catch {
+  } catch (error) {
     return false;
   }
 }
 
 
-async function gradeSignal(signal, candles, livePrice, technical) {
-  if (signal.status !== "ACTIVE") {
+// ========================================
+// SIGNAL TARGET / STOP TRACKING
+// ========================================
+
+function updateSignalProgress(signal, price, timestamp) {
+  if (
+    !signal ||
+    !Number.isFinite(price) ||
+    price <= 0
+  ) {
     return signal;
   }
 
   const isLong = signal.direction === "LONG";
+
+  const stopHit = isLong
+    ? price <= signal.stopLoss
+    : price >= signal.stopLoss;
+
+  // Stop takes priority when price crosses SL and TP
+  // in the same observed candle.
+
+  if (stopHit) {
+    signal.status = "STOP_HIT";
+    signal.closedAt = timestamp;
+    signal.closedPrice = price;
+    return signal;
+  }
+
+  const targets = [
+    ["TP1", signal.takeProfit1],
+    ["TP2", signal.takeProfit2],
+    ["TP3", signal.takeProfit3],
+    ["TP4", signal.takeProfit4]
+  ];
+
+  for (const [name, target] of targets) {
+    if (
+      !Number.isFinite(target) ||
+      target <= 0
+    ) {
+      continue;
+    }
+
+    const reached = isLong
+      ? price >= target
+      : price <= target;
+
+    if (!reached) {
+      continue;
+    }
+
+    signal.targetProgress =
+      signal.targetProgress || {};
+
+    if (!signal.targetProgress[name]) {
+      signal.targetProgress[name] = {
+        reached: true,
+        price: target,
+        time: timestamp
+      };
+    }
+  }
+
+  // Preserve existing TP2-based terminal outcome
+  // for compatibility with the current signal system.
+
+  if (signal.targetProgress?.TP2?.reached) {
+    signal.status = "TARGET_HIT";
+    signal.closedAt = timestamp;
+    signal.closedPrice = signal.takeProfit2;
+  }
+
+  return signal;
+}
+
+
+// ========================================
+// SIGNAL GRADING
+// ========================================
+
+async function gradeSignal(
+  signal,
+  candles,
+  livePrice,
+  technical
+) {
+  if (
+    !signal ||
+    signal.status !== "ACTIVE"
+  ) {
+    return signal;
+  }
+
   const duration = TIMEFRAMES[signal.interval];
 
-  const eligible = candles.filter(
-    candle =>
-      candle.time >= signal.createdAt &&
-      candle.time + duration <= now()
-  );
+  if (
+    !Number.isFinite(duration) ||
+    duration <= 0
+  ) {
+    return signal;
+  }
 
-  // Check historical SL / TP first.
+  const currentTimeMs = now();
+  const currentTimeSeconds = currentTimeMs / 1000;
+
+  // Signal timestamps are milliseconds.
+  // Exchange candle timestamps are seconds.
+
+  const createdAtSeconds =
+    Number.isFinite(signal.createdAtSeconds)
+      ? signal.createdAtSeconds
+      : signal.createdAt / 1000;
+
+  // ========================================
+  // 1. HISTORICAL CANDLE VALIDATION
+  // ========================================
+
+  const eligible = Array.isArray(candles)
+    ? candles
+        .filter(candle =>
+          Number.isFinite(candle.time) &&
+          Number.isFinite(candle.high) &&
+          Number.isFinite(candle.low) &&
+          candle.time >= createdAtSeconds &&
+          candle.time + duration <= currentTimeSeconds
+        )
+        .sort((a, b) => a.time - b.time)
+    : [];
+
   for (const candle of eligible) {
-    const stopHit = isLong
+    updateSignalProgress(
+      signal,
+      candle.close,
+      candle.time + duration
+    );
+
+    if (signal.status !== "ACTIVE") {
+      return signal;
+    }
+
+    // Check full candle range for SL / TP.
+    // SL is checked first for conservative accounting.
+
+    const stopHit = signal.direction === "LONG"
       ? candle.low <= signal.stopLoss
       : candle.high >= signal.stopLoss;
 
-    const targetHit = isLong
-      ? candle.high >= signal.takeProfit2
-      : candle.low <= signal.takeProfit2;
-
-    if (stopHit || targetHit) {
-      signal.status = stopHit
-        ? "STOP_HIT"
-        : "TARGET_HIT";
-
+    if (stopHit) {
+      signal.status = "STOP_HIT";
       signal.closedAt = candle.time + duration;
+      signal.closedPrice = signal.stopLoss;
+      return signal;
+    }
+
+    const targets = [
+      ["TP1", signal.takeProfit1],
+      ["TP2", signal.takeProfit2],
+      ["TP3", signal.takeProfit3],
+      ["TP4", signal.takeProfit4]
+    ];
+
+    for (const [name, target] of targets) {
+      if (
+        !Number.isFinite(target) ||
+        target <= 0
+      ) {
+        continue;
+      }
+
+      const reached = signal.direction === "LONG"
+        ? candle.high >= target
+        : candle.low <= target;
+
+      if (reached) {
+        signal.targetProgress =
+          signal.targetProgress || {};
+
+        if (!signal.targetProgress[name]) {
+          signal.targetProgress[name] = {
+            reached: true,
+            price: target,
+            time: candle.time + duration
+          };
+        }
+      }
+    }
+
+    if (signal.targetProgress?.TP2?.reached) {
+      signal.status = "TARGET_HIT";
+      signal.closedAt = candle.time + duration;
+      signal.closedPrice = signal.takeProfit2;
       return signal;
     }
   }
 
-  // Validate live price.
+  // ========================================
+  // 2. LIVE PRICE VALIDATION
+  // ========================================
+
   const currentPrice = Number(livePrice);
 
-  const validLivePrice =
+  if (
     Number.isFinite(currentPrice) &&
-    currentPrice > 0;
+    currentPrice > 0
+  ) {
+    updateSignalProgress(
+      signal,
+      currentPrice,
+      currentTimeMs
+    );
 
-  if (validLivePrice) {
-    const stopHit = isLong
-      ? currentPrice <= signal.stopLoss
-      : currentPrice >= signal.stopLoss;
-
-    const targetHit = isLong
-      ? currentPrice >= signal.takeProfit2
-      : currentPrice <= signal.takeProfit2;
-
-    if (stopHit || targetHit) {
-      signal.status = stopHit
-        ? "STOP_HIT"
-        : "TARGET_HIT";
-
-      signal.closedAt = now();
+    if (signal.status !== "ACTIVE") {
       return signal;
     }
   }
 
-    // Validate structure on the designated lower timeframe.
+  // ========================================
+  // 3. LOWER TIMEFRAME STRUCTURE VALIDATION
+  // ========================================
+
   try {
     const validationInterval =
       VALIDATION_TIMEFRAMES[signal.interval] ||
@@ -3945,11 +4228,13 @@ async function gradeSignal(signal, candles, livePrice, technical) {
     );
 
     const latestValidation =
-      validationCandles.at(-1);
+      Array.isArray(validationCandles)
+        ? validationCandles.at(-1)
+        : null;
 
     if (
       latestValidation &&
-      latestValidation.time >= signal.createdAt
+      latestValidation.time >= createdAtSeconds
     ) {
       const validation = getValidationStatus(
         candles,
@@ -3957,30 +4242,54 @@ async function gradeSignal(signal, candles, livePrice, technical) {
         signal.direction
       );
 
-      signal.validationTimeframe = validationInterval;
-      signal.validationStatus = validation.status;
-      signal.validationReferenceLevel =
-        validation.referenceLevel ?? null;
+      if (validation) {
+        signal.validationTimeframe =
+          validationInterval;
 
-      if (validation.status === "STRUCTURE_BROKEN") {
-        signal.status = "INVALIDATED";
-        signal.closedAt = now();
-        signal.invalidationReason = validation.reason;
-        return signal;
+        signal.validationStatus =
+          validation.status;
+
+        signal.validationReferenceLevel =
+          validation.referenceLevel ?? null;
+
+        if (
+          validation.status === "STRUCTURE_BROKEN"
+        ) {
+          signal.status = "INVALIDATED";
+          signal.closedAt = currentTimeMs;
+
+          signal.invalidationReason =
+            validation.reason;
+
+          return signal;
+        }
       }
     }
   } catch (error) {
-    // If validation data is unavailable, do not invalidate the signal.
+    // Missing validation data must not
+    // automatically invalidate an active signal.
   }
-    // Expire old signals.
-  if (now() >= signal.expiresAt) {
+
+  // ========================================
+  // 4. SIGNAL EXPIRY
+  // ========================================
+
+  if (
+    Number.isFinite(signal.expiresAt) &&
+    currentTimeMs >= signal.expiresAt
+  ) {
     signal.status = "NO_RESULT";
-    signal.closedAt = now();
+    signal.closedAt = currentTimeMs;
   }
 
   return signal;
 }
-  
+
+
+// ========================================
+// SIGNAL REGISTRATION
+// ========================================
+
 function registerSignal(
   symbol,
   interval,
@@ -3988,6 +4297,17 @@ function registerSignal(
   decision,
   candleTime
 ) {
+  if (
+    !symbol ||
+    !TIMEFRAMES[interval] ||
+    !decision ||
+    !["LONG", "SHORT"].includes(decision.direction) ||
+    !Number.isFinite(decision.entry) ||
+    !Number.isFinite(decision.stopLoss)
+  ) {
+    return null;
+  }
+
   const key =
     `${symbol}:${interval}:${mode}:${candleTime}`;
 
@@ -3995,26 +4315,44 @@ function registerSignal(
     return signals.get(key);
   }
 
+  const createdAt = now();
+  const duration = TIMEFRAMES[interval];
+
   const signal = {
     id: randomUUID(),
+
+    ...decision,
+
     symbol,
     interval,
     mode,
-    ...decision,
-    createdAt: now(),
-    expiresAt: now() + TIMEFRAMES[interval] * 24,
+
+    createdAt,
+    createdAtSeconds: createdAt / 1000,
+
+    expiresAt:
+      createdAt + duration * 24 * 1000,
+
     candleTime,
+
     status: "ACTIVE",
-        entryAlertStatus: "WAITING",
+
+    targetProgress: {},
+
+    entryAlertStatus: "WAITING",
     entryApproachAlertSent: false,
     entryMissedAlertSent: false
   };
 
   signals.set(key, signal);
 
+  // Bound signal storage.
+
   if (signals.size > 2000) {
     const removable = [...signals.entries()]
-      .find(([, item]) => item.status !== "ACTIVE");
+      .find(([, item]) =>
+        item.status !== "ACTIVE"
+      );
 
     if (removable) {
       signals.delete(removable[0]);
@@ -4022,22 +4360,107 @@ function registerSignal(
   }
 
   const message =
-  `DTI ${signal.direction}\n` +
-  `${symbol} | ${interval}\n` +
-  `Strategy: ${signal.setupType}\n` +
-  `Entry: ${signal.entry}\n` +
-  `SL: ${signal.stopLoss}\n` +
-  `TP1: ${signal.takeProfit1}\n` +
-  `TP2: ${signal.takeProfit2}\n` +
-  `Reason: ${signal.reason}`;
+    `DTI ${signal.direction}\n` +
+    `${symbol} | ${interval}\n` +
+    `Strategy: ${signal.setupType}\n` +
+    `Entry: ${signal.entry}\n` +
+    `SL: ${signal.stopLoss}\n` +
+    `TP1: ${signal.takeProfit1}\n` +
+    `TP2: ${signal.takeProfit2}\n` +
+    `TP3: ${signal.takeProfit3 ?? "N/A"}\n` +
+    `TP4: ${signal.takeProfit4 ?? "N/A"}\n` +
+    `Reason: ${signal.reason || "Technical setup"}`;
 
-queueBrowserAlert(
-  `DTI NEW ${signal.direction} SIGNAL`,
-  message
-);
+  queueBrowserAlert(
+    `DTI NEW ${signal.direction} SIGNAL`,
+    message
+  );
 
-sendTelegram(message).catch(() => {});
+  sendTelegram(message).catch(() => {});
+
+  return signal;
 }
+
+
+// ========================================
+// COMPLETE LIVE ANALYSIS
+// ========================================
+
+// Prevent the same signal from being graded simultaneously
+// by analyzeMarket() and monitorActiveSignals().
+const signalGradeLocks = new WeakSet();
+
+async function gradeSignalSafely(
+  signal,
+  candles,
+  price,
+  technical
+) {
+  if (
+    !signal ||
+    typeof signal !== "object" ||
+    signalGradeLocks.has(signal)
+  ) {
+    return false;
+  }
+
+  signalGradeLocks.add(signal);
+
+  try {
+    await gradeSignal(
+      signal,
+      candles,
+      price,
+      technical
+    );
+
+    return true;
+  } finally {
+    signalGradeLocks.delete(signal);
+  }
+}
+
+
+// ========================================
+// ACTIVE SIGNAL DECISION OVERRIDE
+// ========================================
+
+function applyActiveSignalDecision(
+  decision,
+  activeSignal
+) {
+  if (!activeSignal) return decision;
+
+  return {
+    ...decision,
+
+    direction: activeSignal.direction,
+    setupType: activeSignal.setupType,
+    type: activeSignal.type || activeSignal.setupType,
+
+    score: activeSignal.score,
+    entry: activeSignal.entry,
+    entryZoneLow: activeSignal.entryZoneLow,
+    entryZoneHigh: activeSignal.entryZoneHigh,
+
+    stopLoss: activeSignal.stopLoss,
+
+    takeProfit1: activeSignal.takeProfit1,
+    takeProfit2: activeSignal.takeProfit2,
+    takeProfit3: activeSignal.takeProfit3,
+    takeProfit4: activeSignal.takeProfit4,
+
+    targetDetails: activeSignal.targetDetails,
+    targetProgress: activeSignal.targetProgress,
+
+    riskReward: activeSignal.riskReward,
+    riskDistance: activeSignal.riskDistance,
+
+    reason:
+      `Tracking existing ACTIVE ${activeSignal.direction} signal`
+  };
+}
+
 
 // ========================================
 // COMPLETE LIVE ANALYSIS
@@ -4052,6 +4475,10 @@ async function analyzeMarket(
 
   const higherInterval =
     HIGHER_TIMEFRAMES[interval];
+
+  // ----------------------------------------
+  // 1. MARKET DATA
+  // ----------------------------------------
 
   const [
     candles,
@@ -4069,43 +4496,103 @@ async function analyzeMarket(
     macroAnalysis()
   ]);
 
+  if (
+    !Array.isArray(candles) ||
+    candles.length < 60
+  ) {
+    throw new Error(
+      `Insufficient market candles for ${symbol} ${interval}`
+    );
+  }
+
+  // ----------------------------------------
+  // 2. TECHNICAL INTELLIGENCE
+  // ----------------------------------------
+
   const technical = technicalAnalysis(
     candles,
     higherBias(higherCandles)
   );
-const independentStrategies =
-  buildIndependentStrategies(candles, technical);
+
+  const independentStrategies =
+    buildIndependentStrategies(
+      candles,
+      technical
+    );
+
+  // ----------------------------------------
+  // 3. MULTI-TIMEFRAME INTELLIGENCE
+  // ----------------------------------------
+
   const multiTimeframeAnalysis =
-  await buildMultiTimeframeAnalysis(symbol);
+    await buildMultiTimeframeAnalysis(symbol);
+
   const confluence =
-  buildConfluenceSummary(multiTimeframeAnalysis);
+    buildConfluenceSummary(
+      multiTimeframeAnalysis
+    );
+
+  // ----------------------------------------
+  // 4. PENDING SETUP ENGINE
+  // ----------------------------------------
+
   const pendingSetupsForSymbol =
-  await updatePendingSetupEngine(symbol);
+    await updatePendingSetupEngine(symbol);
+
+  // ----------------------------------------
+  // 5. UPDATE EXISTING SIGNALS
+  // ----------------------------------------
+
   for (const signal of signals.values()) {
     if (
-      signal.symbol === symbol &&
-      signal.interval === interval
+      signal.symbol !== symbol ||
+      signal.interval !== interval ||
+      signal.status !== "ACTIVE"
     ) {
-      const previousStatus = signal.status;
+      continue;
+    }
 
-      await gradeSignal(signal, candles, price, technical);
-      if (signal.status !== previousStatus) {
-        sendTelegram(
-          `DTI ${symbol} ${interval}\n` +
-          `${signal.direction}: ${signal.status}`
-        ).catch(() => {});
-      }
+    const previousStatus = signal.status;
+
+    await gradeSignalSafely(
+      signal,
+      candles,
+      price,
+      technical
+    );
+
+    if (signal.status !== previousStatus) {
+      const message =
+        `DTI ${symbol} ${interval}\n` +
+        `${signal.direction}: ${signal.status}`;
+
+      queueBrowserAlert(
+        `DTI SIGNAL ${signal.status}`,
+        message
+      );
+
+      sendTelegram(message).catch(() => {});
     }
   }
 
-    let decision = decide(
+  // ----------------------------------------
+  // 6. CENTRAL DECISION ENGINE
+  // ----------------------------------------
+
+  let decision = decide(
     technical,
     flow,
     price,
     mode,
     confluence,
-    interval
+    interval,
+    candles
   );
+
+  // ----------------------------------------
+  // 7. FIND EXISTING ACTIVE SIGNAL
+  // ----------------------------------------
+
   let activeSignal = [...signals.values()].find(
     signal =>
       signal.symbol === symbol &&
@@ -4114,24 +4601,23 @@ const independentStrategies =
       signal.status === "ACTIVE"
   );
 
-    if (activeSignal) {
-    // Existing active signal takes priority.
-    // Do not display a conflicting fresh direction.
+  // An existing active signal has priority.
+  // A fresh opposite candidate must not replace it.
 
-    decision = {
-      ...decision,
-      direction: activeSignal.direction,
-      setupType: activeSignal.setupType,
-      score: activeSignal.score,
-      entry: activeSignal.entry,
-      stopLoss: activeSignal.stopLoss,
-      takeProfit1: activeSignal.takeProfit1,
-      takeProfit2: activeSignal.takeProfit2,
-      riskReward: activeSignal.riskReward,
-      reason: `Tracking existing ACTIVE ${activeSignal.direction} signal`
-    };
+  if (activeSignal) {
+    decision = applyActiveSignalDecision(
+      decision,
+      activeSignal
+    );
 
-  } else if (decision.direction !== "WAIT") {
+  } else if (
+    decision.direction !== "WAIT"
+  ) {
+
+    // --------------------------------------
+    // 8. REGISTER NEW SIGNAL
+    // --------------------------------------
+
     const signal = registerSignal(
       symbol,
       interval,
@@ -4140,119 +4626,263 @@ const independentStrategies =
       technical.candleTime
     );
 
-    if (signal.status === "ACTIVE") {
+    if (
+      signal &&
+      signal.status === "ACTIVE"
+    ) {
       activeSignal = signal;
+
+      decision = applyActiveSignalDecision(
+        decision,
+        activeSignal
+      );
+
     } else {
+      // Do not display an unregistered signal
+      // as an active trade.
+
       decision = {
         ...decision,
+
         direction: "WAIT",
+
         entry: null,
+        entryZoneLow: null,
+        entryZoneHigh: null,
+
         stopLoss: null,
+
         takeProfit1: null,
         takeProfit2: null,
+        takeProfit3: null,
+        takeProfit4: null,
+
+        targetDetails: null,
+        targetProgress: null,
+
         riskReward: null,
+        riskDistance: null,
+
         score: null,
-        reason: "Signal candle already processed"
+
+        reason:
+          "Signal candle already processed or signal not activated"
       };
     }
   }
 
-  const potentialSetup =
-    !activeSignal && decision.direction === "WAIT"
-      ? (
-          confluence.shortFactors.length > confluence.longFactors.length
-            ? decision.scenarios.find(s => s.direction === "SHORT") || null
-            : confluence.longFactors.length > confluence.shortFactors.length
-              ? decision.scenarios.find(s => s.direction === "LONG") || null
-              : null
-        )
-      : null;
+  // ----------------------------------------
+  // 9. POTENTIAL SETUP DISPLAY
+  // ----------------------------------------
 
-  if (potentialSetup) {
-    const alertKey = `${symbol}:${interval}:${mode}`;
+  const scenarios = Array.isArray(
+    decision.scenarios
+  )
+    ? decision.scenarios
+    : [];
 
-    const fingerprint = JSON.stringify([
-      potentialSetup.direction,
-      potentialSetup.type,
-      potentialSetup.trigger,
-      potentialSetup.entry,
-      potentialSetup.stopLoss,
-      potentialSetup.takeProfit1,
-      potentialSetup.takeProfit2
-    ]);
+  let potentialSetup = null;
 
-    if (pendingAlertState.get(alertKey) !== fingerprint) {
-      pendingAlertState.set(alertKey, fingerprint);
+  if (
+    !activeSignal &&
+    decision.direction === "WAIT"
+  ) {
+    const longCount =
+      confluence.longFactors.length;
 
-      const message =
-        `⏳ DTI PENDING ENTRY\n\n` +
-        `Symbol: ${symbol}\n` +
-        `Timeframe: ${interval}\n` +
-        `Mode: ${mode}\n` +
-        `Direction: ${potentialSetup.direction}\n` +
-        `Setup: ${potentialSetup.type}\n\n` +
-        `Trigger: ${potentialSetup.trigger}\n` +
-        `Entry Zone: ${potentialSetup.entryZoneLow} - ${potentialSetup.entryZoneHigh}\n` +
-        `Entry: ${potentialSetup.entry}\n` +
-        `Stop Loss: ${potentialSetup.stopLoss}\n` +
-        `TP1: ${potentialSetup.takeProfit1}\n` +
-        `TP2: ${potentialSetup.takeProfit2}\n` +
-        `Risk Reward: ${potentialSetup.riskReward}\n\n` +
-        `Condition: ${potentialSetup.condition}\n` +
-        `Status: Awaiting Confirmation`;
+    const shortCount =
+      confluence.shortFactors.length;
 
-      sendTelegram(message)
-        .then(sent => {
-          if (
-            !sent &&
-            pendingAlertState.get(alertKey) === fingerprint
-          ) {
-            pendingAlertState.delete(alertKey);
-          }
-        })
-        .catch(() => {
-          pendingAlertState.delete(alertKey);
-        });
+    if (shortCount > longCount) {
+      potentialSetup =
+        scenarios.find(
+          setup => setup.direction === "SHORT"
+        ) || null;
+
+    } else if (longCount > shortCount) {
+      potentialSetup =
+        scenarios.find(
+          setup => setup.direction === "LONG"
+        ) || null;
     }
   }
 
- return {
+  // Pending setup display is informational.
+  // Confirmed pending entries remain managed
+  // by updatePendingSetupEngine().
+
+  // ----------------------------------------
+  // 10. FINAL RESPONSE
+  // ----------------------------------------
+
+  return {
     symbol,
     interval,
     mode,
+
     higherInterval,
+
     price,
+
     ...decision,
+
     independentStrategies,
     multiTimeframeAnalysis,
     confluence,
-    signalConfidence: decision.score,
-    signalQuality: activeSignal
-  ? "ACTIVE"
-  : decision.direction === "WAIT"
-    ? "WAIT"
-    : "CANDIDATE",
+
+    signalConfidence:
+      activeSignal
+        ? activeSignal.score
+        : decision.score,
+
+    signalQuality:
+      activeSignal
+        ? "ACTIVE"
+        : decision.direction === "WAIT"
+          ? "WAIT"
+          : "CANDIDATE",
+
     marketStructure: technical.structure,
     marketBias: technical.bias,
+
     activeSignal: activeSignal || null,
+
     potentialSetup,
+
     pendingSetups: pendingSetupsForSymbol,
+
     lanes: {
       technical,
       flow,
       news,
       macro
     },
+
     candles,
+
     updatedAt: now(),
+
     source: "Coinbase spot market",
-    note: "Research output, not verified win probability"
+
+    note:
+      "Research output, not verified win probability"
   };
 }
+
+
+// ========================================
+// ACTIVE SIGNAL MONITOR
+// ========================================
 
 let signalMonitorRunning = false;
 
 
+// ========================================
+// ENTRY ALERT ENGINE
+// ========================================
+
+function monitorSignalEntry(
+  signal,
+  currentPrice
+) {
+  const entry = Number(signal.entry);
+
+  if (
+    !Number.isFinite(entry) ||
+    entry <= 0 ||
+    !Number.isFinite(currentPrice) ||
+    currentPrice <= 0
+  ) {
+    return;
+  }
+
+  const isLong =
+    signal.direction === "LONG";
+
+  const distance =
+    Math.abs(currentPrice - entry) / entry;
+
+  const reached = isLong
+    ? currentPrice <= entry
+    : currentPrice >= entry;
+
+  const missed = isLong
+    ? currentPrice >= entry * 1.005
+    : currentPrice <= entry * 0.995;
+
+  const approaching =
+    distance <= 0.0015;
+
+  const alertStatus =
+    signal.entryAlertStatus || "WAITING";
+
+  let title = "";
+  let message = "";
+
+  // ENTRY REACHED
+  if (
+    reached &&
+    !["REACHED", "MISSED"].includes(alertStatus)
+  ) {
+    signal.entryAlertStatus = "REACHED";
+
+    title = "DTI ENTRY REACHED";
+
+    message =
+      `${signal.symbol} | ${signal.interval}\n` +
+      `${signal.direction}\n` +
+      `Entry: ${entry}\n` +
+      `Current: ${currentPrice}`;
+  }
+
+  // ENTRY MISSED
+  else if (
+    missed &&
+    !["REACHED", "MISSED"].includes(alertStatus)
+  ) {
+    signal.entryAlertStatus = "MISSED";
+
+    title = "DTI ENTRY MISSED";
+
+    message =
+      `${signal.symbol} | ${signal.interval}\n` +
+      `${signal.direction}\n` +
+      `Entry: ${entry}\n` +
+      `Current: ${currentPrice}`;
+  }
+
+  // ENTRY APPROACHING
+  else if (
+    approaching &&
+    alertStatus === "WAITING"
+  ) {
+    signal.entryAlertStatus = "APPROACHING";
+
+    title = "DTI ENTRY APPROACHING";
+
+    message =
+      `${signal.symbol} | ${signal.interval}\n` +
+      `${signal.direction}\n` +
+      `Entry: ${entry}\n` +
+      `Current: ${currentPrice}`;
+  }
+
+  if (!title) return;
+
+  queueBrowserAlert(
+    title,
+    message
+  );
+
+  sendTelegram(
+    `${title}\n${message}`
+  ).catch(() => {});
+}
+
+
+// ========================================
+// ACTIVE SIGNAL MONITOR
+// ========================================
 
 async function monitorActiveSignals() {
   if (signalMonitorRunning) return;
@@ -4260,13 +4890,20 @@ async function monitorActiveSignals() {
   signalMonitorRunning = true;
 
   try {
-    const activeSignals = [...signals.values()]
-      .filter(signal => signal.status === "ACTIVE");
+    const activeSignals = [
+      ...signals.values()
+    ].filter(
+      signal => signal.status === "ACTIVE"
+    );
+
+    // Group signals by symbol and timeframe.
+    // Market data is fetched only once per group.
 
     const groups = new Map();
 
     for (const signal of activeSignals) {
-      const key = `${signal.symbol}:${signal.interval}`;
+      const key =
+        `${signal.symbol}:${signal.interval}`;
 
       if (!groups.has(key)) {
         groups.set(key, []);
@@ -4279,14 +4916,24 @@ async function monitorActiveSignals() {
       const first = group[0];
 
       try {
-        const [candles, price] = await Promise.all([
-          getCandles(first.symbol, first.interval, 250),
+        const [
+          candles,
+          price
+        ] = await Promise.all([
+          getCandles(
+            first.symbol,
+            first.interval,
+            250
+          ),
+
           getTicker(first.symbol)
         ]);
 
         const currentPrice = Number(price);
 
         if (
+          !Array.isArray(candles) ||
+          candles.length < 2 ||
           !Number.isFinite(currentPrice) ||
           currentPrice <= 0
         ) {
@@ -4294,104 +4941,36 @@ async function monitorActiveSignals() {
         }
 
         for (const signal of group) {
-          const previousStatus = signal.status;
-          const entry = Number(signal.entry);
-
-          if (
-            signal.status === "ACTIVE" &&
-            Number.isFinite(entry) &&
-            entry > 0
-          ) {
-            const isLong = signal.direction === "LONG";
-
-            const distance =
-              Math.abs(currentPrice - entry) / entry;
-
-            const reached = isLong
-              ? currentPrice <= entry
-              : currentPrice >= entry;
-
-            const missed = isLong
-              ? currentPrice >= entry * 1.005
-              : currentPrice <= entry * 0.995;
-
-            const approaching = distance <= 0.0015;
-
-            const alertStatus =
-              signal.entryAlertStatus || "WAITING";
-
-            // ENTRY REACHED
-            if (
-              reached &&
-              !["REACHED", "MISSED"].includes(alertStatus)
-            ) {
-              signal.entryAlertStatus = "REACHED";
-
-              queueBrowserAlert(
-                "DTI ENTRY REACHED",
-                `${signal.symbol} | ${signal.interval} | ${signal.direction} | Entry: ${entry} | Current: ${currentPrice}`
-              );
-
-              sendTelegram(
-                `🎯 DTI ENTRY REACHED\n` +
-                `${signal.symbol} | ${signal.interval}\n` +
-                `${signal.direction}\n` +
-                `Entry: ${entry}\n` +
-                `Current: ${currentPrice}`
-              ).catch(() => {});
-            }
-
-            // ENTRY MISSED
-            else if (
-              missed &&
-              !["REACHED", "MISSED"].includes(alertStatus)
-            ) {
-              signal.entryAlertStatus = "MISSED";
-
-              queueBrowserAlert(
-                "DTI ENTRY MISSED",
-                `${signal.symbol} | ${signal.interval} | ${signal.direction} | Entry: ${entry} | Current: ${currentPrice}`
-              );
-
-              sendTelegram(
-                `⚠️ DTI ENTRY MISSED\n` +
-                `${signal.symbol} | ${signal.interval}\n` +
-                `${signal.direction}\n` +
-                `Entry: ${entry}\n` +
-                `Current: ${currentPrice}`
-              ).catch(() => {});
-            }
-
-            // ENTRY APPROACHING
-            else if (
-              approaching &&
-              alertStatus === "WAITING"
-            ) {
-              signal.entryAlertStatus = "APPROACHING";
-
-              queueBrowserAlert(
-                "DTI ENTRY APPROACHING",
-                `${signal.symbol} | ${signal.interval} | ${signal.direction} | Entry: ${entry} | Current: ${currentPrice}`
-              );
-
-              sendTelegram(
-                `🔔 DTI ENTRY APPROACHING\n` +
-                `${signal.symbol} | ${signal.interval}\n` +
-                `${signal.direction}\n` +
-                `Entry: ${entry}\n` +
-                `Current: ${currentPrice}`
-              ).catch(() => {});
-            }
+          if (signal.status !== "ACTIVE") {
+            continue;
           }
 
-          await gradeSignal(
+          const previousStatus =
+            signal.status;
+
+          const previousProgress =
+            JSON.stringify(
+              signal.targetProgress || null
+            );
+
+          // --------------------------------
+          // 1. GRADE SIGNAL FIRST
+          // --------------------------------
+
+          await gradeSignalSafely(
             signal,
             candles,
             currentPrice,
             null
           );
 
-          if (signal.status !== previousStatus) {
+          // --------------------------------
+          // 2. CHECK STATUS CHANGE
+          // --------------------------------
+
+          if (
+            signal.status !== previousStatus
+          ) {
             const message =
               `DTI ${signal.symbol} ${signal.interval}\n` +
               `${signal.direction}: ${signal.status}`;
@@ -4402,6 +4981,51 @@ async function monitorActiveSignals() {
             );
 
             sendTelegram(message).catch(() => {});
+          }
+
+          // Do not send entry alerts for a
+          // signal that has already closed.
+
+          if (signal.status !== "ACTIVE") {
+            continue;
+          }
+
+          // --------------------------------
+          // 3. ENTRY ALERTS
+          // --------------------------------
+
+          monitorSignalEntry(
+            signal,
+            currentPrice
+          );
+
+          // --------------------------------
+          // 4. TARGET PROGRESS ALERT
+          // --------------------------------
+
+          const currentProgress =
+            JSON.stringify(
+              signal.targetProgress || null
+            );
+
+          if (
+            currentProgress !== previousProgress &&
+            signal.targetProgress
+          ) {
+            const progressMessage =
+              `DTI TARGET PROGRESS\n` +
+              `${signal.symbol} | ${signal.interval}\n` +
+              `${signal.direction}\n` +
+              `Progress: ${currentProgress}`;
+
+            queueBrowserAlert(
+              "DTI TARGET PROGRESS",
+              progressMessage
+            );
+
+            sendTelegram(
+              progressMessage
+            ).catch(() => {});
           }
         }
 
@@ -4415,17 +5039,30 @@ async function monitorActiveSignals() {
   }
 }
 
+
+// ========================================
+// AUTOMATIC SIGNAL MONITORING
+// ========================================
+
 setInterval(() => {
   monitorActiveSignals().catch(() => {});
 }, 15000);
 
 
-// ========================================
-// RULE-BASED STRATEGY BUILDER
-// ========================================
+
+ // ========================================
+ // RULE-BASED STRATEGY BUILDER
+ // ========================================
 
 function compileStrategy(text) {
-  const input = String(text || "").toLowerCase();
+  const original = String(text || "").trim();
+  const input = original.toLowerCase();
+
+  if (!original || original.length > 500) {
+    throw new Error(
+      "Strategy description must contain 1-500 characters"
+    );
+  }
 
   const direction =
     /\b(short|sell)\b/.test(input)
@@ -4435,11 +5072,11 @@ function compileStrategy(text) {
         : null;
 
   const rsiMatch = input.match(
-    /rsi(?:\s*\(\s*14\s*\))?\s*(?:is\s*)?(below|under|above|over|<|>)\s*(\d+(?:\.\d+)?)/i
+    /\brsi(?:\s*\(\s*14\s*\))?\s*(?:is\s*)?(below|under|above|over|<|>)\s*(\d+(?:\.\d+)?)/i
   );
 
   const emaMatch = input.match(
-    /(?:above|below|holds?|over|under)\s+(?:the\s+)?(\d+)\s*ema/i
+    /\b(above|below|holds?|over|under)\s+(?:the\s+)?(\d+)\s*ema\b/i
   );
 
   if (!direction || !rsiMatch) {
@@ -4450,166 +5087,366 @@ function compileStrategy(text) {
 
   const threshold = Number(rsiMatch[2]);
 
-  if (threshold < 0 || threshold > 100) {
-    throw new Error("RSI must be between 0 and 100");
+  if (
+    !Number.isFinite(threshold) ||
+    threshold < 0 ||
+    threshold > 100
+  ) {
+    throw new Error(
+      "RSI threshold must be between 0 and 100"
+    );
   }
 
   const emaPeriod = emaMatch
-    ? Number(emaMatch[1])
+    ? Number(emaMatch[2])
     : null;
 
   if (
     emaPeriod !== null &&
     ![20, 50, 200].includes(emaPeriod)
   ) {
-    throw new Error("Supported EMA periods: 20, 50, 200");
+    throw new Error(
+      "Supported EMA periods: 20, 50, 200"
+    );
   }
+
+  const rsiOperator = [
+    "below",
+    "under",
+    "<"
+  ].includes(rsiMatch[1])
+    ? "<"
+    : ">";
+
+  const emaOperator = emaMatch
+    ? ["below", "under"].includes(
+        emaMatch[1]
+      )
+      ? "<"
+      : ">"
+    : null;
 
   return {
     id: randomUUID(),
-    description: text,
+
+    description: original,
+
     direction,
-    rsiOperator: ["below", "under", "<"]
-      .includes(rsiMatch[1]) ? "<" : ">",
+
+    rsiOperator,
     rsiThreshold: threshold,
+
     emaPeriod,
-    emaOperator: emaMatch &&
-      ["below", "under"].includes(emaMatch[0].split(" ")[0])
-        ? "<"
-        : ">",
+    emaOperator,
+
     stopLossATR: 1.5,
-    targetRR: 3,
-    note: "Limited RSI/EMA rule parser; review compiled rules"
+
+    targetRR: CONFIG.target2RR || 3,
+
+    note:
+      "Limited RSI/EMA rule parser. " +
+      "Only explicitly supported conditions are evaluated."
   };
 }
+
+
+// ========================================
+// CUSTOM STRATEGY EVALUATION
+// ========================================
 
 function evaluateCustomStrategy(
   candles,
   strategy
 ) {
-  const closes = candles.map(c => c.close);
+  if (
+    !Array.isArray(candles) ||
+    candles.length < 30 ||
+    !strategy ||
+    !["LONG", "SHORT"].includes(strategy.direction)
+  ) {
+    return null;
+  }
+
+  const closes = candles.map(
+    candle => Number(candle.close)
+  );
+
+  if (
+    closes.some(
+      value => !Number.isFinite(value) || value <= 0
+    )
+  ) {
+    return null;
+  }
 
   const price = closes.at(-1);
+
   const value = rsi(closes);
+
   const volatility = atr(candles);
 
   if (
-    value === null ||
+    !Number.isFinite(value) ||
     !Number.isFinite(volatility) ||
     volatility <= 0
   ) {
     return null;
   }
 
-  const rsiPassed = strategy.rsiOperator === "<"
-    ? value < strategy.rsiThreshold
-    : value > strategy.rsiThreshold;
+  const rsiPassed =
+    strategy.rsiOperator === "<"
+      ? value < strategy.rsiThreshold
+      : value > strategy.rsiThreshold;
 
   if (!rsiPassed) {
     return null;
   }
 
+  let trendEMA = null;
+
   if (strategy.emaPeriod) {
-    const trendEMA = ema(
+    trendEMA = ema(
       closes,
       strategy.emaPeriod
     );
 
-    if (trendEMA === null) {
+    if (!Number.isFinite(trendEMA)) {
       return null;
     }
 
-    const passed = strategy.emaOperator === "<"
-      ? price < trendEMA
-      : price > trendEMA;
+    const emaPassed =
+      strategy.emaOperator === "<"
+        ? price < trendEMA
+        : price > trendEMA;
 
-    if (!passed) {
+    if (!emaPassed) {
       return null;
     }
   }
 
-  const isLong = strategy.direction === "LONG";
-  const risk = volatility * 1.5;
+  const isLong =
+    strategy.direction === "LONG";
+
+  const risk =
+    volatility * strategy.stopLossATR;
+
+  if (
+    !Number.isFinite(risk) ||
+    risk <= 0
+  ) {
+    return null;
+  }
+
+  const targetRR =
+    Number(strategy.targetRR) > 0
+      ? Number(strategy.targetRR)
+      : 3;
 
   return {
     direction: strategy.direction,
+
     setupType: "CUSTOM_RULE",
+
     entry: price,
+
     stopLoss: isLong
       ? price - risk
       : price + risk,
+
     takeProfit1: isLong
       ? price + risk * 1.5
       : price - risk * 1.5,
+
     takeProfit2: isLong
-      ? price + risk * 3
-      : price - risk * 3
+      ? price + risk * targetRR
+      : price - risk * targetRR,
+
+    riskReward: targetRR,
+
+    indicators: {
+      rsi: value,
+      emaPeriod: strategy.emaPeriod,
+      emaValue: trendEMA,
+      atr: volatility
+    }
   };
 }
 
+
 // ========================================
-// HISTORICAL BACKTEST ENGINE
+// HISTORICAL DATA CONTINUITY
 // ========================================
 
-function continuousCandles(candles, duration) {
+function continuousCandles(
+  candles,
+  duration
+) {
+  if (
+    !Array.isArray(candles) ||
+    !Number.isFinite(duration) ||
+    duration <= 0
+  ) {
+    return [];
+  }
+
+  const sorted = candles
+    .filter(candle =>
+      candle &&
+      Number.isFinite(Number(candle.time)) &&
+      Number.isFinite(Number(candle.open)) &&
+      Number.isFinite(Number(candle.high)) &&
+      Number.isFinite(Number(candle.low)) &&
+      Number.isFinite(Number(candle.close)) &&
+      Number(candle.high) >= Number(candle.low)
+    )
+    .map(candle => ({
+      ...candle,
+      time: Number(candle.time),
+      open: Number(candle.open),
+      high: Number(candle.high),
+      low: Number(candle.low),
+      close: Number(candle.close),
+      volume: Number(candle.volume) || 0
+    }))
+    .sort((a, b) => a.time - b.time);
+
+  if (sorted.length < 2) {
+    return sorted;
+  }
+
+  const unique = [];
+
+  for (const candle of sorted) {
+    const previous = unique.at(-1);
+
+    if (
+      previous &&
+      previous.time === candle.time
+    ) {
+      unique[unique.length - 1] = candle;
+      continue;
+    }
+
+    unique.push(candle);
+  }
+
   let start = 0;
 
-  for (let i = 1; i < candles.length; i++) {
+  for (let i = 1; i < unique.length; i++) {
     if (
-      candles[i].time - candles[i - 1].time
-      !== duration
+      unique[i].time - unique[i - 1].time !== duration
     ) {
       start = i;
     }
   }
 
-  return candles.slice(start);
+  return unique.slice(start);
 }
+
+
+// ========================================
+// HISTORICAL HIGHER TIMEFRAME BIAS
+// NO FUTURE CANDLE LEAKAGE
+// ========================================
 
 function historicalHigherBias(
   candles,
   duration,
   analysisTime
 ) {
+  if (
+    !Array.isArray(candles) ||
+    !Number.isFinite(duration) ||
+    !Number.isFinite(analysisTime)
+  ) {
+    return "NEUTRAL";
+  }
+
   let left = 0;
   let right = candles.length;
+
+  // Only candles that have completely closed
+  // before analysisTime are permitted.
 
   while (left < right) {
     const middle = Math.floor(
       (left + right) / 2
     );
 
-    if (
-      candles[middle].time + duration <= analysisTime
-    ) {
+    const candleCloseTime =
+      candles[middle].time + duration;
+
+    if (candleCloseTime <= analysisTime) {
       left = middle + 1;
     } else {
       right = middle;
     }
   }
 
-  return higherBias(
-    candles.slice(Math.max(0, left - 200), left)
-  );
+  const completedCandles =
+    candles.slice(
+      Math.max(0, left - 200),
+      left
+    );
+
+  if (completedCandles.length < 50) {
+    return "NEUTRAL";
+  }
+
+  return higherBias(completedCandles);
 }
+
+
+// ========================================
+// BACKTEST TRADE ENTRY
+// ========================================
 
 function openBacktestTrade(
   signal,
   candle,
   capital
 ) {
-  const isLong = signal.direction === "LONG";
+  if (
+    !signal ||
+    !candle ||
+    !Number.isFinite(capital) ||
+    capital <= 0
+  ) {
+    return null;
+  }
 
-  const entry = candle.open *
-    (
-      isLong
-        ? 1 + CONFIG.slippageRate
-        : 1 - CONFIG.slippageRate
-    );
-
-  const stopLoss = signal.stopLoss;
+  const isLong =
+    signal.direction === "LONG";
 
   if (
+    !isLong &&
+    signal.direction !== "SHORT"
+  ) {
+    return null;
+  }
+
+  const candleOpen = Number(candle.open);
+
+  if (
+    !Number.isFinite(candleOpen) ||
+    candleOpen <= 0
+  ) {
+    return null;
+  }
+
+  // Signal is generated from the previous
+  // completed candle. Execution is next candle open.
+
+  const entry = candleOpen * (
+    isLong
+      ? 1 + CONFIG.slippageRate
+      : 1 - CONFIG.slippageRate
+  );
+
+  const stopLoss = Number(signal.stopLoss);
+
+  if (
+    !Number.isFinite(stopLoss) ||
     stopLoss <= 0 ||
     (isLong && entry <= stopLoss) ||
     (!isLong && entry >= stopLoss)
@@ -4617,31 +5454,84 @@ function openBacktestTrade(
     return null;
   }
 
-  const risk = Math.abs(entry - stopLoss);
+  const risk =
+    Math.abs(entry - stopLoss);
 
-  const estimatedExit = stopLoss *
-    (
-      isLong
-        ? 1 - CONFIG.slippageRate
-        : 1 + CONFIG.slippageRate
-    );
+  if (
+    !Number.isFinite(risk) ||
+    risk <= 0
+  ) {
+    return null;
+  }
+
+  const estimatedExit = stopLoss * (
+    isLong
+      ? 1 - CONFIG.slippageRate
+      : 1 + CONFIG.slippageRate
+  );
 
   const estimatedCost =
     Math.abs(entry - estimatedExit) +
     (entry + estimatedExit) * CONFIG.feeRate;
 
-  const quantity = Math.min(
-    capital * CONFIG.riskPerTrade / estimatedCost,
-    capital / (entry * (1 + CONFIG.feeRate))
-  );
+  if (
+    !Number.isFinite(estimatedCost) ||
+    estimatedCost <= 0
+  ) {
+    return null;
+  }
 
-  const target = isLong
-    ? entry + risk * 3
-    : entry - risk * 3;
+  const riskBudget =
+    capital * CONFIG.riskPerTrade;
+
+  const riskBasedQuantity =
+    riskBudget / estimatedCost;
+
+  const capitalBasedQuantity =
+    capital /
+    (entry * (1 + CONFIG.feeRate));
+
+  const quantity = Math.min(
+    riskBasedQuantity,
+    capitalBasedQuantity
+  );
 
   if (
     !Number.isFinite(quantity) ||
-    quantity <= 0 ||
+    quantity <= 0
+  ) {
+    return null;
+  }
+
+  // Prefer the actual target supplied by the
+  // decision engine. Use configured RR only
+  // when no valid target is available.
+
+  const suppliedTarget =
+    Number(signal.takeProfit2);
+
+  const fallbackRR =
+    Number(CONFIG.target2RR) > 0
+      ? Number(CONFIG.target2RR)
+      : 3;
+
+  const fallbackTarget = isLong
+    ? entry + risk * fallbackRR
+    : entry - risk * fallbackRR;
+
+  const target =
+    Number.isFinite(suppliedTarget) &&
+    suppliedTarget > 0 &&
+    (
+      isLong
+        ? suppliedTarget > entry
+        : suppliedTarget < entry
+    )
+      ? suppliedTarget
+      : fallbackTarget;
+
+  if (
+    !Number.isFinite(target) ||
     target <= 0
   ) {
     return null;
@@ -4649,15 +5539,38 @@ function openBacktestTrade(
 
   return {
     direction: signal.direction,
-    setupType: signal.setupType,
+
+    setupType:
+      signal.setupType ||
+      signal.type ||
+      "UNKNOWN",
+
     entry,
     stopLoss,
+
+    takeProfit1: signal.takeProfit1 ?? null,
     takeProfit2: target,
+    takeProfit3: signal.takeProfit3 ?? null,
+    takeProfit4: signal.takeProfit4 ?? null,
+
     quantity,
+
+    riskDistance: risk,
+
+    riskReward:
+      Math.abs(target - entry) / risk,
+
     entryTime: candle.time,
-    entryFee: entry * quantity * CONFIG.feeRate
+
+    entryFee:
+      entry * quantity * CONFIG.feeRate
   };
 }
+
+
+// ========================================
+// BACKTEST TRADE EXIT
+// ========================================
 
 function closeBacktestTrade(
   trade,
@@ -4665,14 +5578,14 @@ function closeBacktestTrade(
   exitTime,
   reason
 ) {
-  const isLong = trade.direction === "LONG";
+  const isLong =
+    trade.direction === "LONG";
 
-  const executionPrice = exitPrice *
-    (
-      isLong
-        ? 1 - CONFIG.slippageRate
-        : 1 + CONFIG.slippageRate
-    );
+  const executionPrice = exitPrice * (
+    isLong
+      ? 1 - CONFIG.slippageRate
+      : 1 + CONFIG.slippageRate
+  );
 
   const grossPnL = isLong
     ? (executionPrice - trade.entry) * trade.quantity
@@ -4680,28 +5593,46 @@ function closeBacktestTrade(
 
   const totalFees =
     trade.entryFee +
-    executionPrice * trade.quantity * CONFIG.feeRate;
+    executionPrice *
+    trade.quantity *
+    CONFIG.feeRate;
 
-  const netPnL = grossPnL - totalFees;
+  const netPnL =
+    grossPnL - totalFees;
 
   return {
     ...trade,
+
     exitPrice: executionPrice,
     exitTime,
+
     exitReason: reason,
+
     grossPnL,
     totalFees,
     netPnL,
-    result: netPnL > 0
-      ? "WIN"
-      : netPnL < 0
-        ? "LOSS"
-        : "BREAKEVEN"
+
+    result:
+      netPnL > 0
+        ? "WIN"
+        : netPnL < 0
+          ? "LOSS"
+          : "BREAKEVEN"
   };
 }
 
-function checkBacktestExit(trade, candle) {
-  const isLong = trade.direction === "LONG";
+
+// ========================================
+// BACKTEST INTRABAR EXIT CHECK
+// CONSERVATIVE STOP-FIRST RULE
+// ========================================
+
+function checkBacktestExit(
+  trade,
+  candle
+) {
+  const isLong =
+    trade.direction === "LONG";
 
   const stopHit = isLong
     ? candle.low <= trade.stopLoss
@@ -4711,11 +5642,16 @@ function checkBacktestExit(trade, candle) {
     ? candle.high >= trade.takeProfit2
     : candle.low <= trade.takeProfit2;
 
+  // If both levels are touched in the same
+  // candle, candle order is unknown.
+  // Conservative simulation assumes stop first.
+
   if (stopHit) {
     return {
       price: isLong
         ? Math.min(candle.open, trade.stopLoss)
         : Math.max(candle.open, trade.stopLoss),
+
       reason: "STOP_LOSS"
     };
   }
@@ -4730,22 +5666,32 @@ function checkBacktestExit(trade, candle) {
   return null;
 }
 
+
+// ========================================
+// PERFORMANCE CALCULATION
+// ========================================
+
 function calculatePerformance(
   trades,
   equityCurve,
   capital
 ) {
-  const wins = trades.filter(t => t.netPnL > 0);
-  const losses = trades.filter(t => t.netPnL < 0);
+  const wins = trades.filter(
+    trade => trade.netPnL > 0
+  );
+
+  const losses = trades.filter(
+    trade => trade.netPnL < 0
+  );
 
   const profit = wins.reduce(
-    (sum, t) => sum + t.netPnL,
+    (sum, trade) => sum + trade.netPnL,
     0
   );
 
   const loss = Math.abs(
     losses.reduce(
-      (sum, t) => sum + t.netPnL,
+      (sum, trade) => sum + trade.netPnL,
       0
     )
   );
@@ -4754,12 +5700,17 @@ function calculatePerformance(
   let maxDrawdown = 0;
 
   for (const point of equityCurve) {
-    peak = Math.max(peak, point.equity);
-
-    maxDrawdown = Math.max(
-      maxDrawdown,
-      (peak - point.equity) / peak * 100
+    peak = Math.max(
+      peak,
+      point.equity
     );
+
+    if (peak > 0) {
+      maxDrawdown = Math.max(
+        maxDrawdown,
+        (peak - point.equity) / peak * 100
+      );
+    }
   }
 
   const netProfit =
@@ -4768,64 +5719,100 @@ function calculatePerformance(
   const strategyPerformance = {};
 
   for (const trade of trades) {
-    const type = trade.setupType || "UNKNOWN";
+    const type =
+      trade.setupType || "UNKNOWN";
 
     if (!strategyPerformance[type]) {
       strategyPerformance[type] = {
         totalTrades: 0,
         winningTrades: 0,
+        losingTrades: 0,
         netProfit: 0
       };
     }
 
-    const group = strategyPerformance[type];
+    const group =
+      strategyPerformance[type];
 
     group.totalTrades++;
     group.netProfit += trade.netPnL;
 
     if (trade.netPnL > 0) {
       group.winningTrades++;
+    } else if (trade.netPnL < 0) {
+      group.losingTrades++;
     }
   }
 
-  for (const group of Object.values(strategyPerformance)) {
+  for (
+    const group of Object.values(strategyPerformance)
+  ) {
     group.winRate =
-      group.winningTrades / group.totalTrades * 100;
+      group.totalTrades > 0
+        ? group.winningTrades /
+          group.totalTrades * 100
+        : null;
   }
 
   return {
     totalTrades: trades.length,
+
     winningTrades: wins.length,
     losingTrades: losses.length,
+
     breakevenTrades:
       trades.length - wins.length - losses.length,
-    winRate: trades.length
-      ? wins.length / trades.length * 100
-      : null,
-    profitFactor: loss > 0 ? profit / loss : null,
+
+    winRate:
+      trades.length > 0
+        ? wins.length / trades.length * 100
+        : null,
+
+    profitFactor:
+      loss > 0
+        ? profit / loss
+        : null,
+
     netProfit,
+
     returnPercent:
-      netProfit / CONFIG.initialCapital * 100,
+      netProfit /
+      CONFIG.initialCapital * 100,
+
     maxDrawdown,
-    initialCapital: CONFIG.initialCapital,
+
+    initialCapital:
+      CONFIG.initialCapital,
+
     finalCapital: capital,
+
     totalFees: trades.reduce(
-      (sum, t) => sum + t.totalFees,
+      (sum, trade) => sum + trade.totalFees,
       0
     ),
-    expectancy: trades.length
-      ? netProfit / trades.length
-      : null,
+
+    expectancy:
+      trades.length > 0
+        ? netProfit / trades.length
+        : null,
+
     strategyPerformance
   };
 }
 
+
+// ========================================
+// HISTORICAL BACKTEST ENGINE
+// ========================================
+
 async function runBacktest(job) {
   try {
-    job.progress = 10;
-    job.message = "Downloading historical candles";
+    job.progress = 5;
+    job.message =
+      "Preparing historical market data";
 
-    const duration = TIMEFRAMES[job.interval];
+    const duration =
+      TIMEFRAMES[job.interval];
 
     const higherInterval =
       HIGHER_TIMEFRAMES[job.interval];
@@ -4833,10 +5820,27 @@ async function runBacktest(job) {
     const higherDuration =
       TIMEFRAMES[higherInterval];
 
+    if (
+      !duration ||
+      !higherDuration ||
+      !Number.isFinite(Number(job.days)) ||
+      Number(job.days) <= 0
+    ) {
+      throw new Error(
+        "Invalid backtest timeframe or period"
+      );
+    }
+
     const requested = Math.min(
       18000,
-      Math.ceil(job.days * 86400 / duration) + 250
+      Math.ceil(
+        Number(job.days) * 86400 / duration
+      ) + 250
     );
+
+    job.progress = 10;
+    job.message =
+      "Downloading historical candles";
 
     let candles = await getCandles(
       job.symbol,
@@ -4847,8 +5851,12 @@ async function runBacktest(job) {
     let higherCandles = await getCandles(
       job.symbol,
       higherInterval,
-      Math.ceil(requested * duration / higherDuration)
-        + 250
+      Math.min(
+        18000,
+        Math.ceil(
+          requested * duration / higherDuration
+        ) + 250
+      )
     );
 
     candles = continuousCandles(
@@ -4870,33 +5878,46 @@ async function runBacktest(job) {
       );
     }
 
+    // Require enough higher timeframe history
+    // before beginning the backtest.
+
+    const firstUsableHigherClose =
+      higherCandles[49].time + higherDuration;
+
     const startIndex = candles.findIndex(
       (candle, index) =>
         index >= 200 &&
         candle.time + duration >=
-          higherCandles[49].time + higherDuration
+          firstUsableHigherClose
     );
 
     if (
       startIndex < 0 ||
       startIndex >= candles.length - 1
     ) {
-      throw new Error("Historical periods do not overlap");
+      throw new Error(
+        "Historical periods do not overlap"
+      );
     }
 
-    job.progress = 40;
-    job.message = "Replaying historical market";
+    job.progress = 35;
+    job.message =
+      "Replaying historical market";
 
-    let capital = CONFIG.initialCapital;
+    let capital =
+      CONFIG.initialCapital;
+
     let activeTrade = null;
-const diagnostics = {
-  evaluatedCandles: 0,
-  buySignals: 0,
-  sellSignals: 0,
-  waitSignals: 0,
-  executedTrades: 0,
-  rejectedEntries: 0
-};
+
+    const diagnostics = {
+      evaluatedCandles: 0,
+      buySignals: 0,
+      sellSignals: 0,
+      waitSignals: 0,
+      executedTrades: 0,
+      rejectedEntries: 0
+    };
+
     const trades = [];
 
     const equityCurve = [{
@@ -4904,12 +5925,33 @@ const diagnostics = {
       equity: capital
     }];
 
+    // Historical backtest deliberately does not
+    // use current live flow, news or macro data.
+
+    const historicalFlow = {
+      status: "UNAVAILABLE",
+      bias: "UNKNOWN"
+    };
+
+    const historicalConfluence = {
+      longFactors: [],
+      shortFactors: [],
+      factors: [],
+      bias: "NEUTRAL",
+      direction: "NEUTRAL",
+      conflict: false
+    };
+
     for (
       let i = startIndex;
       i < candles.length;
       i++
     ) {
       const candle = candles[i];
+
+      // ------------------------------------
+      // 1. MANAGE OPEN TRADE
+      // ------------------------------------
 
       if (activeTrade) {
         const exit = checkBacktestExit(
@@ -4926,25 +5968,39 @@ const diagnostics = {
           );
 
           capital += closed.netPnL;
+
           trades.push(closed);
+
           activeTrade = null;
         }
       }
+
+      // ------------------------------------
+      // 2. MARK TO MARKET EQUITY
+      // ------------------------------------
 
       let markedEquity = capital;
 
       if (activeTrade) {
         const sign =
-          activeTrade.direction === "LONG" ? 1 : -1;
+          activeTrade.direction === "LONG"
+            ? 1
+            : -1;
 
-        markedEquity +=
+        const unrealizedPnL =
           sign *
           (candle.close - activeTrade.entry) *
-          activeTrade.quantity -
-          activeTrade.entryFee -
+          activeTrade.quantity;
+
+        const estimatedExitFee =
           candle.close *
           activeTrade.quantity *
           CONFIG.feeRate;
+
+        markedEquity +=
+          unrealizedPnL -
+          activeTrade.entryFee -
+          estimatedExitFee;
       }
 
       equityCurve.push({
@@ -4956,16 +6012,28 @@ const diagnostics = {
         break;
       }
 
+      // ------------------------------------
+      // 3. PROGRESS UPDATES
+      // ------------------------------------
+
       if (i % 100 === 0) {
         job.progress = Math.min(
           95,
-          40 + Math.floor(
-            55 * i / candles.length
+          35 + Math.floor(
+            60 * (i - startIndex) /
+            Math.max(
+              1,
+              candles.length - startIndex
+            )
           )
         );
 
         await sleep(1);
       }
+
+      // No overlapping positions.
+      // A new signal is evaluated only when
+      // there is no active trade.
 
       if (
         activeTrade ||
@@ -4974,68 +6042,110 @@ const diagnostics = {
         continue;
       }
 
+      // ------------------------------------
+      // 4. BUILD HISTORICAL CANDLE WINDOW
+      // ------------------------------------
+
       const window = candles.slice(
         Math.max(0, i - 249),
         i + 1
       );
 
-      let signal;
+      let signal = null;
+
+      // ------------------------------------
+      // 5. CUSTOM STRATEGY
+      // ------------------------------------
 
       if (job.strategy) {
         signal = evaluateCustomStrategy(
           window,
           job.strategy
         );
+
       } else {
+
+        // ----------------------------------
+        // 6. HISTORICAL HTF BIAS
+        // ----------------------------------
+
+        const analysisTime =
+          candle.time + duration;
+
         const bias = historicalHigherBias(
           higherCandles,
           higherDuration,
-          candle.time + duration
+          analysisTime
         );
+
+        // ----------------------------------
+        // 7. TECHNICAL ANALYSIS
+        // ----------------------------------
 
         const technical = technicalAnalysis(
           window,
           bias
         );
 
+        // ----------------------------------
+        // 8. CENTRAL DECISION ENGINE
+        // ----------------------------------
+
         signal = decide(
           technical,
-          {
-            status: "UNAVAILABLE",
-            bias: "UNKNOWN"
-          },
+          historicalFlow,
           candle.close,
-          job.mode
+          job.mode,
+          historicalConfluence,
+          job.interval,
+          window
         );
       }
 
       diagnostics.evaluatedCandles++;
 
-if (!signal || signal.direction === "WAIT") {
-  diagnostics.waitSignals++;
-  continue;
-}
+      if (
+        !signal ||
+        signal.direction === "WAIT"
+      ) {
+        diagnostics.waitSignals++;
+        continue;
+      }
 
-if (signal.direction === "BUY" || signal.direction === "LONG") {
-  diagnostics.buySignals++;
-}
+      if (
+        signal.direction === "BUY" ||
+        signal.direction === "LONG"
+      ) {
+        diagnostics.buySignals++;
+      }
 
-if (signal.direction === "SELL" || signal.direction === "SHORT") {
-  diagnostics.sellSignals++;
-}
+      if (
+        signal.direction === "SELL" ||
+        signal.direction === "SHORT"
+      ) {
+        diagnostics.sellSignals++;
+      }
 
-activeTrade = openBacktestTrade(
-  signal,
-  candles[i + 1],
-  capital
-);
+      // ------------------------------------
+      // 9. EXECUTE ON NEXT CANDLE OPEN
+      // ------------------------------------
 
-if (activeTrade) {
-  diagnostics.executedTrades++;
-} else {
-  diagnostics.rejectedEntries++;
-}
+      activeTrade = openBacktestTrade(
+        signal,
+        candles[i + 1],
+        capital
+      );
+
+      if (activeTrade) {
+        diagnostics.executedTrades++;
+      } else {
+        diagnostics.rejectedEntries++;
+      }
     }
+
+    // --------------------------------------
+    // 10. CLOSE REMAINING TRADE
+    // --------------------------------------
 
     if (activeTrade) {
       const last = candles.at(-1);
@@ -5048,6 +6158,7 @@ if (activeTrade) {
       );
 
       capital += closed.netPnL;
+
       trades.push(closed);
 
       equityCurve.push({
@@ -5056,217 +6167,502 @@ if (activeTrade) {
       });
     }
 
+    // --------------------------------------
+    // 11. FINAL PERFORMANCE
+    // --------------------------------------
+
+    const performance =
+      calculatePerformance(
+        trades,
+        equityCurve,
+        capital
+      );
+
     job.result = {
       symbol: job.symbol,
+
       interval: job.interval,
+
       mode: job.mode,
+
       higherInterval,
+
       period: {
         start: candles[startIndex].time,
         end: candles.at(-1).time
       },
-      settings: CONFIG,
-      historicalCandles: candles.length,
+
+      settings: {
+        ...CONFIG
+      },
+
+      historicalCandles:
+        candles.length,
+
       performance: {
-  ...calculatePerformance(
-    trades,
-    equityCurve,
-    capital
-  ),
-  diagnostics: diagnostics
-},
-      recentTrades: trades.slice(-100),
+        ...performance,
+        diagnostics
+      },
+
+      recentTrades:
+        trades.slice(-100),
+
       equityCurve,
+
       note:
-        "Technical-only historical replay. " +
-        "Historical flow, news and macro are not simulated."
+        "Historical technical replay. " +
+        "Signals use completed candles and execute " +
+        "on the next candle open. Historical flow, " +
+        "news and macro are not simulated. " +
+        "Same-candle stop/target ambiguity uses " +
+        "conservative stop-first execution."
     };
 
     job.status = "COMPLETED";
     job.progress = 100;
-    job.message = "Historical backtest completed";
+
+    job.message =
+      "Historical backtest completed";
+
   } catch (error) {
     job.status = "FAILED";
-    job.error = error.message;
-    job.message = error.message;
+
+    job.error =
+      error.message;
+
+    job.message =
+      error.message;
+
   } finally {
     backtestRunning = false;
   }
 }
 
+
+
 // ========================================
 // PAPER TRADING
 // ========================================
 
+function calculatePaperPnL(
+  trade,
+  exitPrice
+) {
+  const isLong =
+    trade.direction === "LONG";
+
+  const grossPnL = isLong
+    ? (exitPrice - trade.entry) * trade.quantity
+    : (trade.entry - exitPrice) * trade.quantity;
+
+  const entryFee =
+    trade.entry * trade.quantity * CONFIG.feeRate;
+
+  const exitFee =
+    exitPrice * trade.quantity * CONFIG.feeRate;
+
+  return {
+    grossPnL: round(grossPnL),
+    totalFees: round(entryFee + exitFee),
+    netPnL: round(grossPnL - entryFee - exitFee)
+  };
+}
+
+
+// ========================================
+// OPEN PAPER TRADE
+// ========================================
+
 async function openPaperTrade(body) {
+  if (
+    !body ||
+    typeof body !== "object" ||
+    Array.isArray(body)
+  ) {
+    throw new Error("Invalid paper trade request");
+  }
+
   const symbol = String(
     body.symbol || "BTCUSDT"
   ).toUpperCase();
 
   validateSelection(symbol, "15m");
 
-  const direction = body.direction;
+  const direction = String(
+    body.direction || ""
+  ).toUpperCase();
 
-  if (!["LONG", "SHORT"].includes(direction)) {
-    throw new Error("Invalid paper trade direction");
+  if (
+    !["LONG", "SHORT"].includes(direction)
+  ) {
+    throw new Error(
+      "Direction must be LONG or SHORT"
+    );
   }
 
   const quantity = Number(body.quantity);
   const stopLoss = Number(body.stopLoss);
-  const target = Number(body.target);
 
-  const price = await getTicker(symbol);
+  const target = Number(
+    body.target ?? body.takeProfit2
+  );
 
   if (
-    ![quantity, stopLoss, target].every(Number.isFinite) ||
+    !Number.isFinite(quantity) ||
+    !Number.isFinite(stopLoss) ||
+    !Number.isFinite(target) ||
     quantity <= 0 ||
     stopLoss <= 0 ||
     target <= 0
   ) {
-    throw new Error("Invalid paper trade levels");
+    throw new Error(
+      "Invalid paper trade quantity or levels"
+    );
   }
 
-  const isLong = direction === "LONG";
+  const price = Number(
+    await getTicker(symbol)
+  );
 
   if (
-    (
-      isLong &&
-      !(stopLoss < price && target > price)
-    ) ||
-    (
-      !isLong &&
-      !(stopLoss > price && target < price)
-    )
+    !Number.isFinite(price) ||
+    price <= 0
   ) {
-    throw new Error("Invalid stop or target placement");
+    throw new Error(
+      "Unable to obtain a valid market price"
+    );
+  }
+
+  const isLong =
+    direction === "LONG";
+
+  if (
+    isLong
+      ? !(stopLoss < price && target > price)
+      : !(stopLoss > price && target < price)
+  ) {
+    throw new Error(
+      "Stop loss and target are on the wrong side of market price"
+    );
+  }
+
+  const riskDistance =
+    Math.abs(price - stopLoss);
+
+  const rewardDistance =
+    Math.abs(target - price);
+
+  const riskReward =
+    rewardDistance / riskDistance;
+
+  if (
+    !Number.isFinite(riskReward) ||
+    riskReward <= 0
+  ) {
+    throw new Error(
+      "Invalid paper trade risk/reward"
+    );
   }
 
   const trade = {
     id: randomUUID(),
+
     symbol,
     direction,
+
     quantity,
+
     entry: price,
+
     stopLoss,
     target,
+
+    riskDistance,
+    riskReward,
+
+    currentPrice: price,
+
+    grossPnL: 0,
+    totalFees: 0,
+    pnl: 0,
+
     status: "OPEN",
+
     createdAt: now()
   };
 
-  paperTrades.set(trade.id, trade);
+  paperTrades.set(
+    trade.id,
+    trade
+  );
+
+  queueBrowserAlert(
+    "DTI PAPER TRADE OPENED",
+    `${symbol} | ${direction}\n` +
+    `Entry: ${price}\n` +
+    `SL: ${stopLoss}\n` +
+    `Target: ${target}`
+  );
 
   return trade;
 }
 
+
+// ========================================
+// UPDATE PAPER TRADES
+// ========================================
+
 async function updatePaperTrades() {
-  const prices = new Map();
+  const openTrades = [
+    ...paperTrades.values()
+  ].filter(
+    trade => trade.status === "OPEN"
+  );
 
-  for (const trade of paperTrades.values()) {
-    if (trade.status !== "OPEN") {
-      continue;
-    }
+  // Fetch each symbol's ticker only once.
+  const pricePromises = new Map();
 
-    try {
-      if (!prices.has(trade.symbol)) {
-        prices.set(
-          trade.symbol,
-          await getTicker(trade.symbol)
-        );
-      }
-
-      const price = prices.get(trade.symbol);
-
-      const isLong = trade.direction === "LONG";
-
-      trade.currentPrice = price;
-
-      trade.pnl = round(
-        (
-          isLong
-            ? price - trade.entry
-            : trade.entry - price
-        ) * trade.quantity -
-        (price + trade.entry) *
-        trade.quantity *
-        CONFIG.feeRate
+  for (const trade of openTrades) {
+    if (!pricePromises.has(trade.symbol)) {
+      pricePromises.set(
+        trade.symbol,
+        getTicker(trade.symbol)
+          .then(Number)
+          .catch(() => null)
       );
-
-      const stopHit = isLong
-        ? price <= trade.stopLoss
-        : price >= trade.stopLoss;
-
-      const targetHit = isLong
-        ? price >= trade.target
-        : price <= trade.target;
-
-      if (stopHit || targetHit) {
-        trade.status = stopHit
-          ? "STOP_HIT"
-          : "TARGET_HIT";
-
-        trade.exitPrice = price;
-        trade.closedAt = now();
-      }
-    } catch {
-      // Leave the position unchanged if data is unavailable.
     }
   }
 
-  return [...paperTrades.values()];
+  const prices = new Map();
+
+  await Promise.all(
+    [...pricePromises.entries()].map(
+      async ([symbol, promise]) => {
+        prices.set(
+          symbol,
+          await promise
+        );
+      }
+    )
+  );
+
+  for (const trade of openTrades) {
+    const price =
+      prices.get(trade.symbol);
+
+    if (
+      !Number.isFinite(price) ||
+      price <= 0
+    ) {
+      continue;
+    }
+
+    const isLong =
+      trade.direction === "LONG";
+
+    trade.currentPrice = price;
+
+    const pnlData =
+      calculatePaperPnL(
+        trade,
+        price
+      );
+
+    trade.grossPnL =
+      pnlData.grossPnL;
+
+    trade.totalFees =
+      pnlData.totalFees;
+
+    trade.pnl =
+      pnlData.netPnL;
+
+    const stopHit = isLong
+      ? price <= trade.stopLoss
+      : price >= trade.stopLoss;
+
+    const targetHit = isLong
+      ? price >= trade.target
+      : price <= trade.target;
+
+    if (!stopHit && !targetHit) {
+      continue;
+    }
+
+    // If both conditions somehow become true,
+    // stop loss gets priority.
+
+    trade.status = stopHit
+      ? "STOP_HIT"
+      : "TARGET_HIT";
+
+    trade.exitPrice = price;
+
+    trade.closedAt = now();
+
+    trade.exitReason = stopHit
+      ? "STOP_LOSS"
+      : "TARGET";
+
+    const message =
+      `DTI PAPER TRADE ${trade.status}\n` +
+      `${trade.symbol} | ${trade.direction}\n` +
+      `Entry: ${trade.entry}\n` +
+      `Exit: ${trade.exitPrice}\n` +
+      `Net P&L: ${trade.pnl}`;
+
+    queueBrowserAlert(
+      `PAPER TRADE ${trade.status}`,
+      message
+    );
+
+    sendTelegram(message).catch(() => {});
+  }
+
+  return [
+    ...paperTrades.values()
+  ];
 }
+
 
 // ========================================
 // PERFORMANCE ACCOUNTABILITY
 // ========================================
 
 function signalStatistics() {
-  const history = [...signals.values()];
+  const history = [
+    ...signals.values()
+  ];
 
   const wins = history.filter(
     signal => signal.status === "TARGET_HIT"
-  ).length;
+  );
 
   const losses = history.filter(
     signal => signal.status === "STOP_HIT"
-  ).length;
+  );
+
+  const active = history.filter(
+    signal => signal.status === "ACTIVE"
+  );
+
+  const noResult = history.filter(
+    signal => signal.status === "NO_RESULT"
+  );
+
+  const resolved =
+    wins.length + losses.length;
+
+  const strategyPerformance = {};
+
+  for (const signal of history) {
+    const strategy =
+      signal.setupType ||
+      signal.type ||
+      "UNKNOWN";
+
+    if (!strategyPerformance[strategy]) {
+      strategyPerformance[strategy] = {
+        totalSignals: 0,
+        targetHits: 0,
+        stopHits: 0,
+        activeSignals: 0,
+        winRate: null
+      };
+    }
+
+    const group =
+      strategyPerformance[strategy];
+
+    group.totalSignals++;
+
+    if (signal.status === "TARGET_HIT") {
+      group.targetHits++;
+    } else if (signal.status === "STOP_HIT") {
+      group.stopHits++;
+    } else if (signal.status === "ACTIVE") {
+      group.activeSignals++;
+    }
+  }
+
+  for (
+    const group of Object.values(strategyPerformance)
+  ) {
+    const totalResolved =
+      group.targetHits + group.stopHits;
+
+    group.winRate =
+      totalResolved > 0
+        ? group.targetHits / totalResolved * 100
+        : null;
+  }
 
   return {
     totalSignals: history.length,
-    targetHits: wins,
-    stopHits: losses,
-    activeSignals: history.filter(
-      signal => signal.status === "ACTIVE"
-    ).length,
-    noResult: history.filter(
-      signal => signal.status === "NO_RESULT"
-    ).length,
-    resolvedWinRate: wins + losses > 0
-      ? wins / (wins + losses) * 100
-      : null,
+
+    targetHits: wins.length,
+    stopHits: losses.length,
+
+    activeSignals: active.length,
+    noResult: noResult.length,
+
+    resolvedSignals: resolved,
+
+    resolvedWinRate:
+      resolved > 0
+        ? wins.length / resolved * 100
+        : null,
+
+    strategyPerformance,
+
     storage: "SESSION_MEMORY",
-    history: history.slice(-200).reverse()
+
+    history: history
+      .slice(-200)
+      .reverse()
   };
 }
+
+
+// ========================================
+// BROWSER ALERT QUEUE
+// ========================================
+
+const browserAlertQueue = [];
+
+let browserAlertId = 0;
+
+function queueBrowserAlert(
+  title,
+  message
+) {
+  const alert = {
+    id: ++browserAlertId,
+
+    title: String(title || "DTI ALERT"),
+
+    message: String(message || ""),
+
+    timestamp: Date.now()
+  };
+
+  browserAlertQueue.push(alert);
+
+  if (browserAlertQueue.length > 100) {
+    browserAlertQueue.splice(
+      0,
+      browserAlertQueue.length - 100
+    );
+  }
+
+  return alert;
+}
+
 
 // ========================================
 // HTTP API ROUTES
 // ========================================
-// BROWSER ALERT QUEUE
-const browserAlertQueue = [];
-let browserAlertId = 0;
 
-function queueBrowserAlert(title, message) {
-  browserAlertQueue.push({
-    id: ++browserAlertId,
-    title,
-    message,
-    timestamp: Date.now()
-  });
-
-  if (browserAlertQueue.length > 100) {
-    browserAlertQueue.shift();
-  }
-}
 const server = http.createServer(
   async (req, res) => {
     try {
@@ -5275,48 +6671,123 @@ const server = http.createServer(
         "http://localhost"
       );
 
-      const route = url.pathname;
+      const route =
+        url.pathname;
+
+      const method =
+        req.method || "GET";
 
       const symbol = String(
-        url.searchParams.get("symbol") || "BTCUSDT"
+        url.searchParams.get("symbol") ||
+        "BTCUSDT"
       ).toUpperCase();
 
       const interval =
-        url.searchParams.get("interval") || "15m";
+        url.searchParams.get("interval") ||
+        "15m";
 
       const mode =
-        url.searchParams.get("mode") || "BEST_SETUP";
-if (route === "/api/alerts") {
-  const after = Number(
-    url.searchParams.get("after") || 0
-  );
+        url.searchParams.get("mode") ||
+        "BEST_SETUP";
 
-  const alerts = browserAlertQueue.filter(
-    alert => alert.id > after
-  );
 
-  return json(res, { alerts });
-}
-      if (route === "/api/health") {
+      // ------------------------------------
+      // BROWSER ALERTS
+      // ------------------------------------
+
+      if (
+        route === "/api/alerts" &&
+        method === "GET"
+      ) {
+        const requestedAfter = Number(
+          url.searchParams.get("after") || 0
+        );
+
+        const after =
+          Number.isFinite(requestedAfter) &&
+          requestedAfter >= 0
+            ? requestedAfter
+            : 0;
+
+        const alerts =
+          browserAlertQueue.filter(
+            alert => alert.id > after
+          );
+
         return json(res, {
-          status: "ok",
-          app: "Deeper Trading Intelligence V5",
-          timestamp: new Date().toISOString()
+          alerts,
+          latestId: browserAlertId
         });
       }
 
-      if (route === "/api/price") {
-        validateSelection(symbol, interval);
+
+      // ------------------------------------
+      // HEALTH
+      // ------------------------------------
+
+      if (
+        route === "/api/health" &&
+        method === "GET"
+      ) {
+        return json(res, {
+          status: "ok",
+
+          app: "Deeper Trading Intelligence",
+
+          timestamp: new Date().toISOString(),
+
+          activeSignals: [
+            ...signals.values()
+          ].filter(
+            signal => signal.status === "ACTIVE"
+          ).length,
+
+          openPaperTrades: [
+            ...paperTrades.values()
+          ].filter(
+            trade => trade.status === "OPEN"
+          ).length,
+
+          backtestRunning
+        });
+      }
+
+
+      // ------------------------------------
+      // LIVE PRICE
+      // ------------------------------------
+
+      if (
+        route === "/api/price" &&
+        method === "GET"
+      ) {
+        validateSelection(
+          symbol,
+          interval
+        );
 
         return json(res, {
           symbol,
+
           price: await getTicker(symbol),
+
           source: "Coinbase"
         });
       }
 
-      if (route === "/api/candles") {
-        validateSelection(symbol, interval);
+
+      // ------------------------------------
+      // HISTORICAL CANDLES
+      // ------------------------------------
+
+      if (
+        route === "/api/candles" &&
+        method === "GET"
+      ) {
+        validateSelection(
+          symbol,
+          interval
+        );
 
         const candles = await getCandles(
           symbol,
@@ -5331,18 +6802,38 @@ if (route === "/api/alerts") {
         });
       }
 
-      if (route === "/api/analysis") {
-        const result = await analyzeMarket(
-          symbol,
-          interval,
-          mode
-        );
+
+      // ------------------------------------
+      // LIVE ANALYSIS
+      // ------------------------------------
+
+      if (
+        route === "/api/analysis" &&
+        method === "GET"
+      ) {
+        const result =
+          await analyzeMarket(
+            symbol,
+            interval,
+            mode
+          );
 
         return json(res, result);
       }
 
-      if (route === "/api/news") {
-        validateSelection(symbol, interval);
+
+      // ------------------------------------
+      // NEWS
+      // ------------------------------------
+
+      if (
+        route === "/api/news" &&
+        method === "GET"
+      ) {
+        validateSelection(
+          symbol,
+          interval
+        );
 
         return json(
           res,
@@ -5350,15 +6841,34 @@ if (route === "/api/alerts") {
         );
       }
 
-      if (route === "/api/macro") {
+
+      // ------------------------------------
+      // MACRO
+      // ------------------------------------
+
+      if (
+        route === "/api/macro" &&
+        method === "GET"
+      ) {
         return json(
           res,
           await macroAnalysis()
         );
       }
 
-      if (route === "/api/flow") {
-        validateSelection(symbol, interval);
+
+      // ------------------------------------
+      // MARKET FLOW
+      // ------------------------------------
+
+      if (
+        route === "/api/flow" &&
+        method === "GET"
+      ) {
+        validateSelection(
+          symbol,
+          interval
+        );
 
         return json(
           res,
@@ -5366,15 +6876,32 @@ if (route === "/api/alerts") {
         );
       }
 
-      if (route === "/api/signals") {
-        return json(res, signalStatistics());
+
+      // ------------------------------------
+      // SIGNAL STATISTICS
+      // ------------------------------------
+
+      if (
+        route === "/api/signals" &&
+        method === "GET"
+      ) {
+        return json(
+          res,
+          signalStatistics()
+        );
       }
+
+
+      // ------------------------------------
+      // BUILD CUSTOM STRATEGY
+      // ------------------------------------
 
       if (
         route === "/api/strategy/build" &&
-        req.method === "POST"
+        method === "POST"
       ) {
-        const body = await readBody(req);
+        const body =
+          await readBody(req);
 
         return json(
           res,
@@ -5382,17 +6909,28 @@ if (route === "/api/alerts") {
         );
       }
 
+
+      // ------------------------------------
+      // START BACKTEST
+      // ------------------------------------
+
       if (
         route === "/api/backtest/start" &&
-        req.method === "POST"
+        method === "POST"
       ) {
         if (backtestRunning) {
-          return json(res, {
-            error: "Another backtest is running"
-          }, 409);
+          return json(
+            res,
+            {
+              error:
+                "Another backtest is already running"
+            },
+            409
+          );
         }
 
-        const body = await readBody(req);
+        const body =
+          await readBody(req);
 
         const selectedSymbol = String(
           body.symbol || symbol
@@ -5410,123 +6948,234 @@ if (route === "/api/alerts") {
           selectedMode
         );
 
+        const requestedDays =
+          Number(body.days);
+
         const days = Math.max(
           1,
-          Math.min(180, Number(body.days) || 30)
+          Math.min(
+            180,
+            Number.isFinite(requestedDays) &&
+            requestedDays > 0
+              ? requestedDays
+              : 30
+          )
         );
 
-        const strategy = body.description
-          ? compileStrategy(body.description)
-          : null;
+        const strategy =
+          body.description
+            ? compileStrategy(body.description)
+            : null;
 
         const job = {
           jobId: randomUUID(),
+
           symbol: selectedSymbol,
           interval: selectedInterval,
           mode: selectedMode,
+
           days,
           strategy,
+
           status: "RUNNING",
+
           progress: 0,
-          message: "Preparing backtest"
+
+          message: "Preparing backtest",
+
+          createdAt: now()
         };
 
         if (backtestJobs.size >= 10) {
-          backtestJobs.delete(
-            backtestJobs.keys().next().value
-          );
+          const oldestJobId =
+            backtestJobs.keys().next().value;
+
+          if (oldestJobId) {
+            backtestJobs.delete(oldestJobId);
+          }
         }
 
-        backtestJobs.set(job.jobId, job);
+        backtestJobs.set(
+          job.jobId,
+          job
+        );
 
         backtestRunning = true;
 
         setImmediate(() => {
-          runBacktest(job);
+          runBacktest(job).catch(error => {
+            job.status = "FAILED";
+            job.error = error.message;
+            job.message = error.message;
+
+            backtestRunning = false;
+          });
         });
 
-        return json(res, {
-          jobId: job.jobId,
-          status: job.status,
-          progress: 0
-        }, 202);
+        return json(
+          res,
+          {
+            jobId: job.jobId,
+            status: job.status,
+            progress: 0
+          },
+          202
+        );
       }
 
-      if (route === "/api/backtest/status") {
-        const job = backtestJobs.get(
-          url.searchParams.get("jobId")
-        );
+
+      // ------------------------------------
+      // BACKTEST STATUS
+      // ------------------------------------
+
+      if (
+        route === "/api/backtest/status" &&
+        method === "GET"
+      ) {
+        const jobId =
+          url.searchParams.get("jobId");
+
+        const job =
+          backtestJobs.get(jobId);
 
         if (!job) {
-          return json(res, {
-            error: "Backtest job not found"
-          }, 404);
+          return json(
+            res,
+            {
+              error: "Backtest job not found"
+            },
+            404
+          );
         }
 
         return json(res, job);
       }
 
+
+      // ------------------------------------
+      // OPEN PAPER TRADE
+      // ------------------------------------
+
       if (
         route === "/api/paper/open" &&
-        req.method === "POST"
+        method === "POST"
       ) {
-        const body = await readBody(req);
+        const body =
+          await readBody(req);
+
+        const trade =
+          await openPaperTrade(body);
 
         return json(
           res,
-          await openPaperTrade(body),
+          trade,
           201
         );
       }
 
-      if (route === "/api/paper/trades") {
+
+      // ------------------------------------
+      // PAPER TRADE MONITOR
+      // ------------------------------------
+
+      if (
+        route === "/api/paper/trades" &&
+        method === "GET"
+      ) {
         return json(
           res,
           await updatePaperTrades()
         );
       }
 
-      if (route === "/") {
+
+      // ------------------------------------
+      // SERVE MAIN WEBSITE
+      // ------------------------------------
+
+      if (
+        route === "/" &&
+        method === "GET"
+      ) {
         const file = path.join(
           __dirname,
           "public",
           "index.html"
         );
 
-        const html = await fs.promises.readFile(
-          file,
-          "utf8"
-        );
+        const html =
+          await fs.promises.readFile(
+            file,
+            "utf8"
+          );
 
         res.writeHead(200, {
-          "Content-Type": "text/html; charset=utf-8"
+          "Content-Type":
+            "text/html; charset=utf-8"
         });
 
         return res.end(html);
       }
 
-      return json(res, {
-        error: "Route not found"
-      }, 404);
+
+      // ------------------------------------
+      // UNKNOWN ROUTE
+      // ------------------------------------
+
+      return json(
+        res,
+        {
+          error: "Route not found"
+        },
+        404
+      );
 
     } catch (error) {
-      console.error(error.message);
+      console.error(
+        "API ERROR:",
+        error.message
+      );
 
-      return json(res, {
-        status: "error",
-        error: error.message
-      }, 400);
+      if (!res.headersSent) {
+        return json(
+          res,
+          {
+            status: "error",
+            error: error.message
+          },
+          400
+        );
+      }
+
+      res.end();
     }
   }
 );
+
+
 // ========================================
 // DTI V6 COMPATIBILITY ENGINE
 // ========================================
 
-const originalRequestHandler =
-  server.listeners("request")[0];
+// Preserve the existing HTTP request handler.
+// Do not remove unrelated server listeners.
+const requestListeners = server.listeners("request");
 
-server.removeAllListeners("request");
+if (
+  requestListeners.length !== 1 ||
+  typeof requestListeners[0] !== "function"
+) {
+  throw new Error(
+    "DTI compatibility engine: unexpected request handler configuration"
+  );
+}
+
+const originalRequestHandler = requestListeners[0];
+
+server.removeListener(
+  "request",
+  originalRequestHandler
+);
 
 async function getLiveChartCandles(symbol, interval) {
   validateSelection(symbol, interval);
@@ -5539,12 +7188,20 @@ async function getLiveChartCandles(symbol, interval) {
     250
   );
 
+  if (!Array.isArray(candles)) {
+    throw new Error("Invalid historical candle response");
+  }
+
   const base = [
     60, 300, 900, 3600, 21600, 86400
   ].filter(value =>
     value <= duration &&
     duration % value === 0
   ).at(-1);
+
+  if (!base) {
+    return candles;
+  }
 
   const timestamp = now();
 
@@ -5565,6 +7222,10 @@ async function getLiveChartCandles(symbol, interval) {
       query.toString()
     );
 
+    if (!Array.isArray(rows)) {
+      return candles;
+    }
+
     const current = rows.map(row => ({
       time: Number(row[0]),
       low: Number(row[1]),
@@ -5583,6 +7244,10 @@ async function getLiveChartCandles(symbol, interval) {
     }
 
     const price = await getTicker(symbol);
+
+    if (!Number.isFinite(price) || price <= 0) {
+      return candles;
+    }
 
     const live = {
       time: bucket,
@@ -5608,42 +7273,76 @@ async function getLiveChartCandles(symbol, interval) {
     ];
 
   } catch (error) {
-    console.error(error.message);
+    console.error(
+      "Live chart candle error:",
+      error.message
+    );
+
     return candles;
   }
 }
 
 function legacyDirection(direction) {
-  if (direction === "LONG") return "BUY";
-  if (direction === "SHORT") return "SELL";
+  const value = String(direction || "").toUpperCase();
+
+  if (value === "LONG" || value === "BUY") {
+    return "BUY";
+  }
+
+  if (value === "SHORT" || value === "SELL") {
+    return "SELL";
+  }
+
   return "WAIT";
 }
 
-function legacyPlan(plan, interval) {
-  if (!plan) return null;
+function legacyPlan(plan) {
+  if (!plan || typeof plan !== "object") {
+    return null;
+  }
 
   return {
     ...plan,
+
     direction: legacyDirection(plan.direction),
+
+    // Preserve genuine expiry only.
+    // Never manufacture a new expiry on every API request.
     expiresAt:
-      (now() + TIMEFRAMES[interval] * 12) * 1000,
-    distanceToZone: null
+      plan.expiresAt ??
+      plan.expiry ??
+      null,
+
+    distanceToZone:
+      Number.isFinite(plan.distanceToZone)
+        ? plan.distanceToZone
+        : null
   };
 }
 
 function compatibleAnalysis(result) {
-  const technical = result.lanes.technical;
+  if (!result || typeof result !== "object") {
+    throw new Error("Invalid analysis response");
+  }
 
-  const scenarios = result.scenarios || [];
+  const technical =
+    result.lanes?.technical || {};
+
+  const scenarios =
+    Array.isArray(result.scenarios)
+      ? result.scenarios
+      : [];
 
   const longPlan = scenarios.find(
-    p => p.direction === "LONG" &&
-    p.type === "BREAKOUT"
+    p =>
+      p.direction === "LONG" &&
+      p.type === "BREAKOUT"
   );
 
   const shortPlan = scenarios.find(
-    p => p.direction === "SHORT" &&
-    p.type === "BREAKOUT"
+    p =>
+      p.direction === "SHORT" &&
+      p.type === "BREAKOUT"
   );
 
   const preferredDirection =
@@ -5653,16 +7352,27 @@ function compatibleAnalysis(result) {
         ? "SHORT"
         : null;
 
-  const potential = scenarios.find(
-    p => p.direction === preferredDirection &&
-    p.type === "PULLBACK"
-  ) || scenarios.find(
-    p => p.direction === preferredDirection
-  );
+  const potential = preferredDirection
+    ? scenarios.find(
+        p =>
+          p.direction === preferredDirection &&
+          p.type === "PULLBACK"
+      ) || scenarios.find(
+        p => p.direction === preferredDirection
+      )
+    : null;
 
   const direction = legacyDirection(
     result.direction
   );
+
+  const score = Number.isFinite(result.score)
+    ? result.score
+    : 0;
+
+  const priceAvailable =
+    Number.isFinite(technical.price) &&
+    technical.price > 0;
 
   return {
     ...result,
@@ -5671,86 +7381,103 @@ function compatibleAnalysis(result) {
 
     direction,
 
-    status: direction === "WAIT"
-      ? "NO TRADE"
-      : "CANDIDATE SETUP",
+    status:
+      direction === "WAIT"
+        ? "NO TRADE"
+        : "CANDIDATE SETUP",
 
-    setupStatus: direction === "WAIT"
-      ? "AWAITING_CONFIRMATION"
-      : "ACTIVE",
+    // A candidate is not automatically a confirmed entry.
+    setupStatus:
+      direction === "WAIT"
+        ? "AWAITING_CONFIRMATION"
+        : "CANDIDATE",
 
-    analysisPrice: technical.price,
+    analysisPrice:
+      priceAvailable
+        ? technical.price
+        : null,
 
-    livePriceAvailable: true,
+    livePriceAvailable: priceAvailable,
 
-    ema9: technical.ema9,
-    ema20: technical.ema20,
-    ema50: technical.ema50,
-    ema200: technical.ema200,
+    ema9: technical.ema9 ?? null,
+    ema20: technical.ema20 ?? null,
+    ema50: technical.ema50 ?? null,
+    ema200: technical.ema200 ?? null,
 
-    rsi: technical.rsi,
-    atr: technical.atr,
+    rsi: technical.rsi ?? null,
+    atr: technical.atr ?? null,
 
-    volumeRatio: technical.volumeRatio,
+    volumeRatio:
+      technical.volumeRatio ?? null,
 
     volumeStrength:
-      technical.volumeRatio >= 1.2
-        ? "HIGH"
-        : "NORMAL",
+      Number.isFinite(technical.volumeRatio)
+        ? technical.volumeRatio >= 1.2
+          ? "HIGH"
+          : "NORMAL"
+        : "UNKNOWN",
 
-    marketStructure: technical.structure,
+    marketStructure:
+      technical.structure ?? "UNKNOWN",
 
-    planningBias: technical.bias,
+    planningBias:
+      technical.bias ?? "NEUTRAL",
 
     higherTimeframeBias:
-      technical.higherTimeframeBias,
+      technical.higherTimeframeBias ?? "NEUTRAL",
 
     isSidewaysMarket:
       technical.structure === "RANGING",
 
-    signalConfidence: result.score,
+    signalConfidence: score,
 
-    confidenceLevel: result.score >= 85
-      ? "HIGH"
-      : result.score >= 70
-        ? "MEDIUM"
-        : "LOW",
+    confidenceLevel:
+      score >= 85
+        ? "HIGH"
+        : score >= 70
+          ? "MEDIUM"
+          : "LOW",
 
+    // No verified strategy-specific historical result
+    // is fabricated here.
     historicalAccuracy: null,
 
-    riskReward: result.riskReward
-      ? `1:${result.riskReward}`
-      : null,
+    riskReward:
+      Number.isFinite(result.riskReward)
+        ? `1:${result.riskReward}`
+        : null,
 
-    breakoutLevel: technical.resistance,
-    breakdownLevel: technical.support,
+    breakoutLevel:
+      technical.resistance ?? null,
 
-    buyTrigger: longPlan?.trigger || null,
-    sellTrigger: shortPlan?.trigger || null,
+    breakdownLevel:
+      technical.support ?? null,
 
-    breakoutStatus: technical.bullishBOS
-      ? "BULLISH BREAKOUT"
-      : technical.bearishBOS
-        ? "BEARISH BREAKDOWN"
-        : "AWAITING CONFIRMATION",
+    buyTrigger:
+      longPlan?.trigger ?? null,
 
-    longPlan: legacyPlan(
-      longPlan,
-      result.interval
-    ),
+    sellTrigger:
+      shortPlan?.trigger ?? null,
 
-    shortPlan: legacyPlan(
-      shortPlan,
-      result.interval
-    ),
+    breakoutStatus:
+      technical.bullishBOS
+        ? "BULLISH BREAKOUT"
+        : technical.bearishBOS
+          ? "BEARISH BREAKDOWN"
+          : "AWAITING CONFIRMATION",
 
-    potentialSetup: direction === "WAIT"
-      ? legacyPlan(potential, result.interval)
-      : null,
+    longPlan: legacyPlan(longPlan),
+
+    shortPlan: legacyPlan(shortPlan),
+
+    potentialSetup:
+      direction === "WAIT"
+        ? legacyPlan(potential)
+        : null,
 
     note:
-      "Technical confidence is not a verified " +
-      "winning probability."
+      "Technical confidence is not a verified winning probability. " +
+      "Candidate setups require entry confirmation."
   };
 }
 
@@ -5808,19 +7535,33 @@ server.on("request", async (req, res) => {
       });
     }
 
-    return originalRequestHandler.call(
+    return await originalRequestHandler.call(
       server,
       req,
       res
     );
 
   } catch (error) {
+    console.error(
+      "Compatibility handler error:",
+      error.message
+    );
+
+    if (res.headersSent || res.writableEnded) {
+      if (!res.destroyed) {
+        res.destroy(error);
+      }
+
+      return;
+    }
+
     return json(res, {
       status: "error",
       error: error.message
     }, 400);
   }
 });
+
 // ========================================
 // START SERVER
 // ========================================
