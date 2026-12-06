@@ -3780,8 +3780,9 @@ function decide(
   mode,
   confluence = null,
   interval = null,
-  candles = []
-) {
+  candles = [],
+  independentStrategies = []
+)
   if (
     !technical ||
     !Number.isFinite(price) ||
@@ -3811,11 +3812,34 @@ function decide(
           : 0
       }))
     : [];
-
-  // Market flow is supporting evidence only.
+  const strategySignals = Array.isArray(independentStrategies)
+    ? independentStrategies.filter(signal =>
+        signal &&
+        ["LONG", "SHORT"].includes(signal.direction) &&
+        Number.isFinite(signal.score)
+      )
+    : [];
+    // Market flow is supporting evidence only.
 
   for (const candidate of candidates) {
-    if (
+
+    const alignedStrategies = strategySignals.filter(
+      signal => signal.direction === candidate.direction
+    ).length;
+
+    const opposingStrategies = strategySignals.filter(
+      signal => signal.direction !== candidate.direction
+    ).length;
+
+    candidate.strategyAgreement = alignedStrategies;
+    candidate.strategyConflict = opposingStrategies;
+
+    candidate.score += Math.min(alignedStrategies * 2, 6);
+    candidate.score -= Math.min(opposingStrategies * 3, 6);
+
+    // Existing flow logic continues here.
+
+ if (
       flow?.status === "AVAILABLE" &&
       ["BULLISH", "BEARISH"].includes(flow.bias)
     ) {
@@ -4580,15 +4604,15 @@ async function analyzeMarket(
   // ----------------------------------------
 
   let decision = decide(
-    technical,
-    flow,
-    price,
-    mode,
-    confluence,
-    interval,
-    candles
-  );
-
+  technical,
+  flow,
+  price,
+  mode,
+  confluence,
+  interval,
+  candles,
+  independentStrategies
+);
   // ----------------------------------------
   // 7. FIND EXISTING ACTIVE SIGNAL
   // ----------------------------------------
