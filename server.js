@@ -4683,29 +4683,26 @@ async function analyzeMarket(
 
   let potentialSetup = null;
 
-  if (
-    !activeSignal &&
-    decision.direction === "WAIT"
-  ) {
-    const longCount =
-      confluence.longFactors.length;
+if (
+  !activeSignal &&
+  decision.direction === "WAIT"
+) {
+  const longCount = confluence.longFactors.length;
+  const shortCount = confluence.shortFactors.length;
 
-    const shortCount =
-      confluence.shortFactors.length;
+  if (shortCount > longCount) {
+    potentialSetup =
+      scenarios.find(
+        setup => setup.direction === "SHORT"
+      ) || null;
 
-    if (shortCount > longCount) {
-      potentialSetup =
-        scenarios.find(
-          setup => setup.direction === "SHORT"
-        ) || null;
-
-    } else if (longCount > shortCount) {
-      potentialSetup =
-        scenarios.find(
-          setup => setup.direction === "LONG"
-        ) || null;
-    }
+  } else if (longCount > shortCount) {
+    potentialSetup =
+      scenarios.find(
+        setup => setup.direction === "LONG"
+      ) || null;
   }
+}
 
   // Pending setup display is informational.
   // Confirmed pending entries remain managed
