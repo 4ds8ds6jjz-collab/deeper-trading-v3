@@ -5710,7 +5710,6 @@ function openBacktestTrade(
     takeProfit4: signal.takeProfit4 ?? null,
 
     quantity,
-quantity,
 
 remainingQuantity: quantity,
 
@@ -5725,8 +5724,6 @@ targetsHit: {
 },
 
 riskDistance: risk,
-    riskDistance: risk,
-
     riskReward:
       Math.abs(target - entry) / risk,
 
@@ -5741,31 +5738,106 @@ riskDistance: risk,
 // ========================================
 // BACKTEST TRADE EXIT
 // ========================================
+function closeBacktestPartial(
+  trade,
+  exitPrice,
+  exitTime,
+  reason,
+  closeQuantity
+) {
+  if (!trade || !Number.isFinite(exitPrice) || exitPrice <= 0) {
+    return null;
+  }
 
+  const remaining =
+    Number(trade.remainingQuantity ?? trade.quantity);
+
+  const quantityToClose = Math.min(
+    remaining,
+    Number(closeQuantity)
+  );
+
+  if (
+    !Number.isFinite(quantityToClose) ||
+    quantityToClose <= 0
+  ) {
+    return null;
+  }
+
+  const isLong = trade.direction === "LONG";
+
+  const executionPrice =
+    exitPrice * (
+      isLong
+        ? 1 - CONFIG.slippageRate
+        : 1 + CONFIG.slippageRate
+    );
+
+  const grossPnL = isLong
+    ? (executionPrice - trade.entry) * quantityToClose
+    : (trade.entry - executionPrice) * quantityToClose;
+
+  const allocatedEntryFee =
+    trade.entryFee * (quantityToClose / trade.quantity);
+
+  const exitFee =
+    executionPrice * quantityToClose * CONFIG.feeRate;
+
+  const totalFees = allocatedEntryFee + exitFee;
+  const netPnL = grossPnL - totalFees;
+
+  trade.remainingQuantity = Math.max(
+    0,
+    remaining - quantityToClose
+  );
+
+  trade.realizedGrossPnL =
+    (trade.realizedGrossPnL || 0) + grossPnL;
+
+  trade.realizedFees =
+    (trade.realizedFees || 0) + totalFees;
+
+  return {
+    quantity: quantityToClose,
+    exitPrice: executionPrice,
+    exitTime,
+    exitReason: reason,
+    grossPnL,
+    totalFees,
+    netPnL
+  };
+}
 function closeBacktestTrade(
   trade,
   exitPrice,
   exitTime,
   reason
 ) {
-  const isLong =
-    trade.direction === "LONG";
+  if (!trade) {
+    return null;
+  }
 
-  const executionPrice = exitPrice * (
-    isLong
-      ? 1 - CONFIG.slippageRate
-      : 1 + CONFIG.slippageRate
+  const remainingQuantity =
+    Number(trade.remainingQuantity ?? trade.quantity);
+
+  // Close only the remaining quantity.
+  const finalPartial = closeBacktestPartial(
+    trade,
+    exitPrice,
+    exitTime,
+    reason,
+    remainingQuantity
   );
 
-  const grossPnL = isLong
-    ? (executionPrice - trade.entry) * trade.quantity
-    : (trade.entry - executionPrice) * trade.quantity;
+  if (!finalPartial) {
+    return null;
+  }
+
+  const grossPnL =
+    trade.realizedGrossPnL || 0;
 
   const totalFees =
-    trade.entryFee +
-    executionPrice *
-    trade.quantity *
-    CONFIG.feeRate;
+    trade.realizedFees || 0;
 
   const netPnL =
     grossPnL - totalFees;
@@ -5773,10 +5845,11 @@ function closeBacktestTrade(
   return {
     ...trade,
 
-    exitPrice: executionPrice,
+    exitPrice: finalPartial.exitPrice,
     exitTime,
-
     exitReason: reason,
+
+    remainingQuantity: 0,
 
     grossPnL,
     totalFees,
