@@ -6229,28 +6229,111 @@ for (const name of independentStrategyNames) {
 
 for (const [strategyName, trade] of independentActiveTrades) {
 
-  const exit = checkBacktestExit(trade, candle);
+  const isLong = trade.direction === "LONG";
 
-  if (exit) {
+  // STOP LOSS ALWAYS HAS PRIORITY
+  const stopHit = isLong
+    ? candle.low <= trade.stopLoss
+    : candle.high >= trade.stopLoss;
+
+  if (stopHit) {
+
+    const stopPrice = isLong
+      ? Math.min(candle.open, trade.stopLoss)
+      : Math.max(candle.open, trade.stopLoss);
+
     const closed = closeBacktestTrade(
       trade,
-      exit.price,
+      stopPrice,
       candle.time,
-      exit.reason
+      "STOP_LOSS"
     );
 
-    independentCapital.set(
-      strategyName,
-      independentCapital.get(strategyName) + closed.netPnL
-    );
+    if (closed) {
+      independentCapital.set(
+        strategyName,
+        independentCapital.get(strategyName) + closed.netPnL
+      );
 
-    independentTrades.push({
-      ...closed,
-      strategy: strategyName,
-      setupType: strategyName
-    });
+      independentTrades.push({
+        ...closed,
+        strategy: strategyName,
+        setupType: strategyName
+      });
+    }
 
     independentActiveTrades.delete(strategyName);
+    continue;
+  }
+
+  // CHECK TARGETS IN ORDER
+  const targets = [
+    { key: "tp1", price: trade.takeProfit1 },
+    { key: "tp2", price: trade.takeProfit2 },
+    { key: "tp3", price: trade.takeProfit3 },
+    { key: "tp4", price: trade.takeProfit4 }
+  ];
+
+  for (const target of targets) {
+
+    if (trade.targetsHit[target.key]) {
+      continue;
+    }
+
+    const targetPrice = Number(target.price);
+
+    if (!Number.isFinite(targetPrice) || targetPrice <= 0) {
+      continue;
+    }
+
+    const reached = isLong
+      ? candle.high >= targetPrice
+      : candle.low <= targetPrice;
+
+    if (!reached) {
+      continue;
+    }
+
+    trade.targetsHit[target.key] = true;
+
+    // TP4 CLOSES THE REMAINING QUANTITY
+    if (target.key === "tp4") {
+
+      const closed = closeBacktestTrade(
+        trade,
+        targetPrice,
+        candle.time,
+        "TP4"
+      );
+
+      if (closed) {
+        independentCapital.set(
+          strategyName,
+          independentCapital.get(strategyName) + closed.netPnL
+        );
+
+        independentTrades.push({
+          ...closed,
+          strategy: strategyName,
+          setupType: strategyName
+        });
+      }
+
+      independentActiveTrades.delete(strategyName);
+
+    } else {
+
+      // TP1, TP2, TP3 CLOSE 25% EACH
+      closeBacktestPartial(
+        trade,
+        targetPrice,
+        candle.time,
+        target.key.toUpperCase(),
+        trade.quantity * 0.25
+      );
+    }
+
+    break;
   }
 }
 
