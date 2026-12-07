@@ -3491,21 +3491,54 @@ function createIndependentTradePlan(candles, direction, entry) {
     trueRanges.length;
 
   const risk = atr * 1.5;
+const stopLoss =
+  direction === "LONG"
+    ? entry - risk
+    : entry + risk;
 
+const targets = [
+  entry + (direction === "LONG" ? 1 : -1) * risk,
+  entry + (direction === "LONG" ? 1 : -1) * risk * 2,
+  entry + (direction === "LONG" ? 1 : -1) * risk * 3,
+  entry + (direction === "LONG" ? 1 : -1) * risk * 4
+];
+
+if (
+  !Number.isFinite(stopLoss) ||
+  stopLoss <= 0 ||
+  targets.some(
+    target =>
+      !Number.isFinite(target) ||
+      target <= 0 ||
+      (direction === "LONG"
+        ? target <= entry
+        : target >= entry)
+  )
+) {
+  return {
+    entry,
+    stopLoss: null,
+    takeProfit1: null,
+    takeProfit2: null,
+    takeProfit3: null,
+    takeProfit4: null,
+    riskReward: null,
+    planStatus: "INVALID_LEVELS"
+  };
+}
   if (!Number.isFinite(risk) || risk <= 0) {
     return {
       entry,
-      stopLoss: null,
-      takeProfit1: null,
-      takeProfit2: null,
-      takeProfit3: null,
-      takeProfit4: null,
+      stopLoss,
+
+takeProfit1: targets[0],
+takeProfit2: targets[1],
+takeProfit3: targets[2],
+takeProfit4: targets[3],
       riskReward: null,
       planStatus: "INVALID_RISK"
     };
   }
-
-  const directionMultiplier = direction === "LONG" ? 1 : -1;
 
   return {
     entry,
@@ -5599,7 +5632,23 @@ function openBacktestTrade(
       : 1 - CONFIG.slippageRate
   );
 
-  const stopLoss = Number(signal.stopLoss);
+  let stopLoss = Number(signal.stopLoss);
+
+const isIndependent =
+  Boolean(signal.strategy);
+
+const plannedRisk =
+  Number(signal.riskDistance);
+
+if (
+  isIndependent &&
+  Number.isFinite(plannedRisk) &&
+  plannedRisk > 0
+) {
+  stopLoss = isLong
+    ? entry - plannedRisk
+    : entry + plannedRisk;
+}
 
   if (
     !Number.isFinite(stopLoss) ||
@@ -5676,15 +5725,21 @@ function openBacktestTrade(
     : entry - risk * fallbackRR;
 
   const target =
-    Number.isFinite(suppliedTarget) &&
-    suppliedTarget > 0 &&
-    (
-      isLong
-        ? suppliedTarget > entry
-        : suppliedTarget < entry
-    )
-      ? suppliedTarget
-      : fallbackTarget;
+  isIndependent &&
+  Number.isFinite(plannedRisk) &&
+  plannedRisk > 0
+    ? entry + (isLong ? 1 : -1) * plannedRisk * 2
+    : (
+        Number.isFinite(suppliedTarget) &&
+        suppliedTarget > 0 &&
+        (
+          isLong
+            ? suppliedTarget > entry
+            : suppliedTarget < entry
+        )
+      )
+        ? suppliedTarget
+        : fallbackTarget;
 
   if (
     !Number.isFinite(target) ||
@@ -5692,7 +5747,38 @@ function openBacktestTrade(
   ) {
     return null;
   }
+const normalizeTarget = (value) => {
+  const price = Number(value);
 
+  if (
+    !Number.isFinite(price) ||
+    price <= 0
+  ) {
+    return null;
+  }
+
+  if (
+    isLong
+      ? price <= entry
+      : price >= entry
+  ) {
+    return null;
+  }
+
+  return price;
+};
+
+const takeProfit1 = isIndependent && plannedRisk > 0
+  ? entry + (isLong ? 1 : -1) * plannedRisk
+  : normalizeTarget(signal.takeProfit1);
+
+const takeProfit3 = isIndependent && plannedRisk > 0
+  ? entry + (isLong ? 1 : -1) * plannedRisk * 3
+  : normalizeTarget(signal.takeProfit3);
+
+const takeProfit4 = isIndependent && plannedRisk > 0
+  ? entry + (isLong ? 1 : -1) * plannedRisk * 4
+  : normalizeTarget(signal.takeProfit4);
   return {
     direction: signal.direction,
 
@@ -5704,10 +5790,10 @@ function openBacktestTrade(
     entry,
     stopLoss,
 
-    takeProfit1: signal.takeProfit1 ?? null,
-    takeProfit2: target,
-    takeProfit3: signal.takeProfit3 ?? null,
-    takeProfit4: signal.takeProfit4 ?? null,
+    takeProfit1,
+takeProfit2: target,
+takeProfit3,
+takeProfit4,
 
     quantity,
 
@@ -5796,7 +5882,8 @@ function closeBacktestPartial(
 
   trade.realizedFees =
     (trade.realizedFees || 0) + totalFees;
-
+trade.realizedNetPnL =
+  (trade.realizedNetPnL || 0) + netPnL;
   return {
     quantity: quantityToClose,
     exitPrice: executionPrice,
@@ -5852,8 +5939,9 @@ function closeBacktestTrade(
     remainingQuantity: 0,
 
     grossPnL,
-    totalFees,
-    netPnL,
+totalFees,
+netPnL,
+finalPartialNetPnL: finalPartial.netPnL,
 
     result:
       netPnL > 0
@@ -6251,9 +6339,10 @@ for (const [strategyName, trade] of independentActiveTrades) {
 
     if (closed) {
       independentCapital.set(
-        strategyName,
-        independentCapital.get(strategyName) + closed.netPnL
-      );
+  strategyName,
+  independentCapital.get(strategyName) +
+  closed.finalPartialNetPnL
+);
 
       independentTrades.push({
         ...closed,
@@ -6308,9 +6397,10 @@ for (const [strategyName, trade] of independentActiveTrades) {
 
       if (closed) {
         independentCapital.set(
-          strategyName,
-          independentCapital.get(strategyName) + closed.netPnL
-        );
+  strategyName,
+  independentCapital.get(strategyName) +
+  closed.finalPartialNetPnL
+);
 
         independentTrades.push({
           ...closed,
@@ -6320,20 +6410,24 @@ for (const [strategyName, trade] of independentActiveTrades) {
       }
 
       independentActiveTrades.delete(strategyName);
-
+break;
     } else {
 
       // TP1, TP2, TP3 CLOSE 25% EACH
-      closeBacktestPartial(
-        trade,
-        targetPrice,
-        candle.time,
-        target.key.toUpperCase(),
-        trade.quantity * 0.25
-      );
-    }
+      const partial = closeBacktestPartial(
+  trade,
+  targetPrice,
+  candle.time,
+  target.key.toUpperCase(),
+  trade.quantity * 0.25
+);
 
-    break;
+if (partial) {
+  independentCapital.set(
+    strategyName,
+    independentCapital.get(strategyName) + partial.netPnL
+  );
+    }
   }
 }
 
@@ -6342,26 +6436,102 @@ for (const [strategyName, trade] of independentActiveTrades) {
       // ------------------------------------
 
       if (activeTrade) {
-        const exit = checkBacktestExit(
-          activeTrade,
-          candle
+
+  const trade = activeTrade;
+  const isLong = trade.direction === "LONG";
+
+  // STOP LOSS FIRST — CONSERVATIVE RULE
+  const stopHit = isLong
+    ? candle.low <= trade.stopLoss
+    : candle.high >= trade.stopLoss;
+
+  if (stopHit) {
+
+    const stopPrice = isLong
+      ? Math.min(candle.open, trade.stopLoss)
+      : Math.max(candle.open, trade.stopLoss);
+
+    const closed = closeBacktestTrade(
+      trade,
+      stopPrice,
+      candle.time,
+      "STOP_LOSS"
+    );
+
+    if (closed) {
+  capital += closed.finalPartialNetPnL;
+  trades.push(closed);
+}
+    activeTrade = null;
+  }
+
+  else {
+
+    const targets = [
+      { key: "tp1", price: trade.takeProfit1 },
+      { key: "tp2", price: trade.takeProfit2 },
+      { key: "tp3", price: trade.takeProfit3 },
+      { key: "tp4", price: trade.takeProfit4 }
+    ];
+
+    for (const target of targets) {
+
+      if (trade.targetsHit[target.key]) {
+        continue;
+      }
+
+      const targetPrice = Number(target.price);
+
+      if (
+        !Number.isFinite(targetPrice) ||
+        targetPrice <= 0
+      ) {
+        continue;
+      }
+
+      const reached = isLong
+        ? candle.high >= targetPrice
+        : candle.low <= targetPrice;
+
+      if (!reached) {
+        continue;
+      }
+
+      trade.targetsHit[target.key] = true;
+
+      if (target.key === "tp4") {
+
+        const closed = closeBacktestTrade(
+          trade,
+          targetPrice,
+          candle.time,
+          "TP4"
         );
 
-        if (exit) {
-          const closed = closeBacktestTrade(
-            activeTrade,
-            exit.price,
-            candle.time,
-            exit.reason
-          );
-
-          capital += closed.netPnL;
-
+        if (closed) {
+          capital += closed.finalPartialNetPnL;
           trades.push(closed);
-
-          activeTrade = null;
         }
+
+        activeTrade = null;
+
+      } else {
+
+        const partial = closeBacktestPartial(
+  trade,
+  targetPrice,
+  candle.time,
+  target.key.toUpperCase(),
+  trade.quantity * 0.25
+);
+
+if (partial) {
+  capital += partial.netPnL;
+}
       }
+    }
+  }
+}
 
       // ------------------------------------
       // 2. MARK TO MARKET EQUITY
@@ -6370,26 +6540,31 @@ for (const [strategyName, trade] of independentActiveTrades) {
       let markedEquity = capital;
 
       if (activeTrade) {
-        const sign =
-          activeTrade.direction === "LONG"
-            ? 1
-            : -1;
+  const sign =
+    activeTrade.direction === "LONG" ? 1 : -1;
 
-        const unrealizedPnL =
-          sign *
-          (candle.close - activeTrade.entry) *
-          activeTrade.quantity;
+  const remainingQuantity =
+    activeTrade.remainingQuantity;
 
-        const estimatedExitFee =
-          candle.close *
-          activeTrade.quantity *
-          CONFIG.feeRate;
+  const remainingEntryFee =
+    activeTrade.entryFee *
+    (remainingQuantity / activeTrade.quantity);
 
-        markedEquity +=
-          unrealizedPnL -
-          activeTrade.entryFee -
-          estimatedExitFee;
-      }
+  const unrealizedPnL =
+    sign *
+    (candle.close - activeTrade.entry) *
+    remainingQuantity;
+
+  const estimatedExitFee =
+    candle.close *
+    remainingQuantity *
+    CONFIG.feeRate;
+
+  markedEquity +=
+    unrealizedPnL -
+    remainingEntryFee -
+    estimatedExitFee;
+}
 // ========================================
 // INDEPENDENT STRATEGY EQUITY TRACKING
 // ========================================
@@ -6402,24 +6577,31 @@ for (const strategyName of independentStrategyNames) {
     independentActiveTrades.get(strategyName);
 
   if (trade) {
-    const sign =
-      trade.direction === "LONG" ? 1 : -1;
+  const sign =
+    trade.direction === "LONG" ? 1 : -1;
 
-    const unrealizedPnL =
-      sign *
-      (candle.close - trade.entry) *
-      trade.quantity;
+  const remainingQuantity =
+    trade.remainingQuantity;
 
-    const estimatedExitFee =
-      candle.close *
-      trade.quantity *
-      CONFIG.feeRate;
+  const remainingEntryFee =
+    trade.entryFee *
+    (remainingQuantity / trade.quantity);
 
-    strategyEquity +=
-      unrealizedPnL -
-      trade.entryFee -
-      estimatedExitFee;
-  }
+  const unrealizedPnL =
+    sign *
+    (candle.close - trade.entry) *
+    remainingQuantity;
+
+  const estimatedExitFee =
+    candle.close *
+    remainingQuantity *
+    CONFIG.feeRate;
+
+  strategyEquity +=
+    unrealizedPnL -
+    remainingEntryFee -
+    estimatedExitFee;
+}
 
   independentEquityCurves.get(strategyName).push({
     time: candle.time,
@@ -6650,26 +6832,26 @@ for (const strategySignal of strategySignals) {
     // 10. CLOSE REMAINING TRADE
     // --------------------------------------
 
-    if (activeTrade) {
-      const last = candles.at(-1);
+   if (activeTrade) {
+  const last = candles.at(-1);
 
-      const closed = closeBacktestTrade(
-        activeTrade,
-        last.close,
-        last.time,
-        "END_OF_BACKTEST"
-      );
+  const closed = closeBacktestTrade(
+    activeTrade,
+    last.close,
+    last.time,
+    "END_OF_BACKTEST"
+  );
 
-      capital += closed.netPnL;
+  if (closed) {
+    capital += closed.finalPartialNetPnL;
+    trades.push(closed);
 
-      trades.push(closed);
-
-      equityCurve.push({
-        time: last.time,
-        equity: capital
-      });
-    }
-
+    equityCurve.push({
+      time: last.time,
+      equity: capital
+    });
+  }
+}
 // ========================================
 // CLOSE REMAINING INDEPENDENT TRADES
 // ========================================
@@ -6685,20 +6867,46 @@ for (const [strategyName, trade] of independentActiveTrades) {
     "END_OF_BACKTEST"
   );
 
-  independentCapital.set(
-    strategyName,
-    independentCapital.get(strategyName) + closed.netPnL
-  );
+  if (closed) {
+    independentCapital.set(
+      strategyName,
+      independentCapital.get(strategyName) +
+      closed.finalPartialNetPnL
+    );
 
-  independentTrades.push({
-    ...closed,
-    strategy: strategyName,
-    setupType: strategyName
-  });
+    independentTrades.push({
+      ...closed,
+      strategy: strategyName,
+      setupType: strategyName
+    });
+  }
 }
 
 independentActiveTrades.clear();
+// ========================================
+// FINAL INDEPENDENT EQUITY UPDATE
+// ========================================
 
+for (const strategyName of independentStrategyNames) {
+  const finalCapital =
+    independentCapital.get(strategyName);
+
+  const curve =
+    independentEquityCurves.get(strategyName);
+
+  if (curve && curve.length > 0) {
+    const lastPoint = curve[curve.length - 1];
+
+    if (lastPoint.time === lastIndependentCandle.time) {
+      lastPoint.equity = finalCapital;
+    } else {
+      curve.push({
+        time: lastIndependentCandle.time,
+        equity: finalCapital
+      });
+    }
+  }
+}
 // ========================================
 // STRATEGY-WISE PERFORMANCE
 // ========================================
