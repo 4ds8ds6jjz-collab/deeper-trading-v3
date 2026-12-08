@@ -8785,10 +8785,11 @@ if (backtestJobs.size >= 10) {
         );
       }
 
+   
       res.destroy(error);
     }
-
-
+  }
+);
 
 // ========================================
 // DTI V6 COMPATIBILITY ENGINE
