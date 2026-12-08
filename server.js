@@ -3578,6 +3578,7 @@ const targets = [
   entry + (direction === "LONG" ? 1 : -1) * risk * 4
 ];
 
+
 if (
   !Number.isFinite(stopLoss) ||
   stopLoss <= 0 ||
@@ -3601,35 +3602,23 @@ if (
     planStatus: "INVALID_LEVELS"
   };
 }
-  
-    return {
-      entry,
-      stopLoss,
 
-takeProfit1: targets[0],
-takeProfit2: targets[1],
-takeProfit3: targets[2],
-takeProfit4: targets[3],
-      riskReward: null,
-      planStatus: "INVALID_RISK"
-    };
-  }
-
-  return {
+return {
   entry,
-
   stopLoss,
-
   takeProfit1: targets[0],
   takeProfit2: targets[1],
   takeProfit3: targets[2],
   takeProfit4: targets[3],
-
   atr,
   riskDistance: risk,
   riskReward: "1:4",
   planStatus: "READY"
 };
+}
+
+function buildIndependentStrategies(candles, technical) {
+
 )
 function buildIndependentStrategies(candles, technical) {
   if (
