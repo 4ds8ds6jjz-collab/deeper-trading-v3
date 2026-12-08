@@ -6936,9 +6936,11 @@ for (const strategySignal of strategySignals) {
     diagnostics.rejectedEntries++;
   }
 
+
 }
 
 // CLOSE MAIN HISTORICAL CANDLE LOOP
+}
 }
 
 // --------------------------------------
@@ -6999,52 +7001,54 @@ for (const [strategyName, trade] of independentActiveTrades) {
 }
 
 independentActiveTrades.clear();
-// ========================================
-// FINAL INDEPENDENT EQUITY UPDATE
-// ========================================
 
-for (const strategyName of independentStrategyNames) {
-  const finalCapital =
-    independentCapital.get(strategyName);
+    // ========================================
+    // FINAL INDEPENDENT EQUITY UPDATE
+    // ========================================
 
-  const curve =
-    independentEquityCurves.get(strategyName);
+    for (const strategyName of independentStrategyNames) {
+      const finalCapital =
+        independentCapital.get(strategyName);
 
-  if (curve && curve.length > 0) {
-    const lastPoint = curve[curve.length - 1];
+      const curve =
+        independentEquityCurves.get(strategyName);
 
-    if (lastPoint.time === lastIndependentCandle.time) {
-      lastPoint.equity = finalCapital;
-    } else {
-      curve.push({
-        time: lastIndependentCandle.time,
-        equity: finalCapital
-      });
+      if (curve && curve.length > 0) {
+        const lastPoint = curve[curve.length - 1];
+
+        if (lastPoint.time === lastIndependentCandle.time) {
+          lastPoint.equity = finalCapital;
+        } else {
+          curve.push({
+            time: lastIndependentCandle.time,
+            equity: finalCapital
+          });
+        }
+      }
     }
-  }
-}
-// ========================================
-// STRATEGY-WISE PERFORMANCE
-// ========================================
 
-const independentPerformance = {};
+    // ========================================
+    // STRATEGY-WISE PERFORMANCE
+    // ========================================
 
-for (const strategyName of independentCapital.keys()) {
+    const independentPerformance = {};
 
-  const strategyTradeHistory =
-    independentTrades.filter(
-      trade => trade.strategy === strategyName
-    );
+    for (const strategyName of independentCapital.keys()) {
+      const strategyTradeHistory =
+        independentTrades.filter(
+          trade => trade.strategy === strategyName
+        );
 
-  const strategyEquity =
-  independentEquityCurves.get(strategyName) || [];
-  independentPerformance[strategyName] =
-    calculatePerformance(
-      strategyTradeHistory,
-      strategyEquity,
-      independentCapital.get(strategyName)
-    );
-}
+      const strategyEquity =
+        independentEquityCurves.get(strategyName) || [];
+
+      independentPerformance[strategyName] =
+        calculatePerformance(
+          strategyTradeHistory,
+          strategyEquity,
+          independentCapital.get(strategyName)
+        );
+    }
 
     // --------------------------------------
     // 11. FINAL PERFORMANCE
