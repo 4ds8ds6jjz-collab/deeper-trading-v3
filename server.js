@@ -2999,20 +2999,51 @@ function validatePendingEntry(
     return cancelPendingSetup(setup, "SETUP_EXPIRED");
   }
 
-  const latest = oneMinuteCandles.at(-1);
-  const previous = oneMinuteCandles.at(-2);
+    if (
+    !setup ||
+    setup.stage !== "PULLBACK_CONFIRMED" ||
+    !Array.isArray(fiveCandles) ||
+    !Array.isArray(oneMinuteCandles) ||
+    fiveCandles.length < 31 ||
+    oneMinuteCandles.length < 31
+  ) {
+    return setup;
+  }
+
+  if (getSetupExpiry(setup)) {
+    return cancelPendingSetup(setup, "SETUP_EXPIRED");
+  }
+
+  // Exclude currently forming candles.
+  const closedFiveMinuteCandles =
+    fiveCandles.slice(0, -1);
+
+  const closedOneMinuteCandles =
+    oneMinuteCandles.slice(0, -1);
+
+  const latest = closedOneMinuteCandles.at(-1);
+  const previous = closedOneMinuteCandles.at(-2);
 
   const validationSwings = findSwings(
-    oneMinuteCandles.slice(0, -1),
+    closedOneMinuteCandles.slice(0, -1),
     PENDING_SETUP_CONFIG.swingStrength
   );
 
   const stopSwings = findSwings(
-    fiveCandles.slice(0, -1),
+    closedFiveMinuteCandles,
     PENDING_SETUP_CONFIG.swingStrength
   );
 
-  const atr5 = atr(fiveCandles);
+  const atr5 = atr(closedFiveMinuteCandles);
+
+  if (
+    !latest ||
+    !previous ||
+    !Number.isFinite(atr5) ||
+    atr5 <= 0
+  ) {
+    return setup;
+  }
 
   if (
     !latest ||
@@ -3026,9 +3057,16 @@ function validatePendingEntry(
   // 1M confirmation must happen after 5M pullback.
 
   if (latest.time <= setup.pullbackTime) {
+      if (
+    !Number.isFinite(latest.close) ||
+    !Number.isFinite(latest.open) ||
+    !Number.isFinite(previous.close) ||
+    latest.close <= 0 ||
+    latest.open <= 0 ||
+    previous.close <= 0
+  ) {
     return setup;
   }
-
   let entryConfirmed = false;
   let stopLoss = null;
 
@@ -3060,9 +3098,10 @@ function validatePendingEntry(
       atr5 * PENDING_SETUP_CONFIG.stopAtrBuffer;
 
     if (
-      !entryConfirmed ||
-      stopLoss <= 0 ||
-      stopLoss >= latest.close
+     !entryConfirmed ||
+!Number.isFinite(stopLoss) ||
+stopLoss <= 0 ||
+stopLoss >= latest.close
     ) {
       return setup;
     }
@@ -3096,11 +3135,12 @@ function validatePendingEntry(
       atr5 * PENDING_SETUP_CONFIG.stopAtrBuffer;
 
     if (
-      !entryConfirmed ||
-      stopLoss <= latest.close
-    ) {
-      return setup;
-    }
+  !entryConfirmed ||
+  !Number.isFinite(stopLoss) ||
+  stopLoss <= latest.close
+) {
+  return setup;
+}
   }
 
   if (!entryConfirmed) {
@@ -3110,7 +3150,7 @@ function validatePendingEntry(
   const entry = latest.close;
 
   const technical5 = technicalAnalysis(
-    fiveCandles,
+  closedFiveMinuteCandles,
     setup.higherTimeframeBias || "NEUTRAL"
   );
 
@@ -3120,42 +3160,49 @@ function validatePendingEntry(
     technical5,
     setup.setupType,
     {
-      candles: fiveCandles,
+      candles: closedFiveMinuteCandles,
       stopLossOverride: stopLoss
     }
   );
 
-  if (!levels) {
+  if (
+    !levels ||
+    !Number.isFinite(levels.entry) ||
+    !Number.isFinite(levels.stopLoss) ||
+    !Number.isFinite(levels.takeProfit1) ||
+    !Number.isFinite(levels.takeProfit2) ||
+    !Number.isFinite(levels.takeProfit3) ||
+    !Number.isFinite(levels.takeProfit4) ||
+    !Number.isFinite(levels.riskDistance) ||
+    levels.entry <= 0 ||
+    levels.stopLoss <= 0 ||
+    levels.riskDistance <= 0
+  ) {
     setup.lastValidationFailure =
       "INVALID_RISK_OR_TARGET_STRUCTURE";
 
     return setup;
   }
 
-  setup.stage = "ENTRY_CONFIRMED";
+  const validLevels =
+    setup.direction === "LONG"
+      ? levels.stopLoss < levels.entry &&
+        levels.takeProfit1 > levels.entry &&
+        levels.takeProfit2 > levels.takeProfit1 &&
+        levels.takeProfit3 > levels.takeProfit2 &&
+        levels.takeProfit4 > levels.takeProfit3
+      : levels.stopLoss > levels.entry &&
+        levels.takeProfit1 < levels.entry &&
+        levels.takeProfit2 < levels.takeProfit1 &&
+        levels.takeProfit3 < levels.takeProfit2 &&
+        levels.takeProfit4 < levels.takeProfit3;
 
-  setup.entry = levels.entry;
-  setup.stopLoss = levels.stopLoss;
+  if (!validLevels) {
+    setup.lastValidationFailure =
+      "INVALID_TARGET_ORDER";
 
-  setup.takeProfit1 = levels.takeProfit1;
-  setup.takeProfit2 = levels.takeProfit2;
-  setup.takeProfit3 = levels.takeProfit3;
-  setup.takeProfit4 = levels.takeProfit4;
-
-  setup.targetDetails = levels.targetDetails;
-  setup.riskReward = levels.riskReward;
-  setup.riskDistance = levels.riskDistance;
-
-  setup.stopSource = levels.stopSource;
-  setup.targetSource = levels.targetSource;
-
-  setup.validationTimeframe = "1m";
-  setup.validationTime = latest.time;
-  setup.confirmedAt = now();
-
-  return setup;
-}
-
+    return setup;
+  }
 
 // ========================================
 // MULTI-TIMEFRAME BIAS
@@ -3188,21 +3235,37 @@ function getPendingEngineBias(daily, fourHour, oneHour) {
 // ========================================
 
 async function updatePendingSetupEngine(symbol) {
-  const [
-    dailyCandles,
-    fourHourCandles,
-    oneHourCandles,
-    fifteenCandles,
-    fiveCandles,
-    oneMinuteCandles
-  ] = await Promise.all([
-    getCandles(symbol, "1d", 120),
-    getCandles(symbol, "4h", 120),
-    getCandles(symbol, "1h", 120),
-    getCandles(symbol, "15m", 120),
-    getCandles(symbol, "5m", 120),
-    getCandles(symbol, "1m", 120)
-  ]);
+  const safeGetCandles = async (interval, limit) => {
+  try {
+    const result = await getCandles(
+      symbol,
+      interval,
+      limit
+    );
+
+    return Array.isArray(result)
+      ? result
+      : [];
+  } catch (error) {
+    return [];
+  }
+};
+
+const [
+  dailyCandles,
+  fourHourCandles,
+  oneHourCandles,
+  fifteenCandles,
+  fiveCandles,
+  oneMinuteCandles
+] = await Promise.all([
+  safeGetCandles("1d", 120),
+  safeGetCandles("4h", 120),
+  safeGetCandles("1h", 120),
+  safeGetCandles("15m", 120),
+  safeGetCandles("5m", 120),
+  safeGetCandles("1m", 120)
+]);
 
   if (
     !Array.isArray(fifteenCandles) ||
@@ -3491,6 +3554,18 @@ function createIndependentTradePlan(candles, direction, entry) {
     trueRanges.length;
 
   const risk = atr * 1.5;
+  if (!Number.isFinite(risk) || risk <= 0) {
+  return {
+    entry,
+    stopLoss: null,
+    takeProfit1: null,
+    takeProfit2: null,
+    takeProfit3: null,
+    takeProfit4: null,
+    riskReward: null,
+    planStatus: "INVALID_RISK"
+  };
+}
 const stopLoss =
   direction === "LONG"
     ? entry - risk
@@ -3526,7 +3601,7 @@ if (
     planStatus: "INVALID_LEVELS"
   };
 }
-  if (!Number.isFinite(risk) || risk <= 0) {
+  
     return {
       entry,
       stopLoss,
@@ -3541,22 +3616,21 @@ takeProfit4: targets[3],
   }
 
   return {
-    entry,
+  entry,
 
-    stopLoss: entry - directionMultiplier * risk,
+  stopLoss,
 
-    takeProfit1: entry + directionMultiplier * risk,
-    takeProfit2: entry + directionMultiplier * risk * 2,
-    takeProfit3: entry + directionMultiplier * risk * 3,
-    takeProfit4: entry + directionMultiplier * risk * 4,
+  takeProfit1: targets[0],
+  takeProfit2: targets[1],
+  takeProfit3: targets[2],
+  takeProfit4: targets[3],
 
-    atr,
-    riskDistance: risk,
-    riskReward: "1:4",
-    planStatus: "READY"
-  };
-}
-
+  atr,
+  riskDistance: risk,
+  riskReward: "1:4",
+  planStatus: "READY"
+};
+)
 function buildIndependentStrategies(candles, technical) {
   if (
     !Array.isArray(candles) ||
@@ -4282,92 +4356,107 @@ async function gradeSignal(
         .sort((a, b) => a.time - b.time)
     : [];
 
-  for (const candle of eligible) {
-    updateSignalProgress(
-      signal,
-      candle.close,
-      candle.time + duration
-    );
+for (const candle of eligible) {
 
-    if (signal.status !== "ACTIVE") {
-      return signal;
+  // Check SL first
+  const stopHit = signal.direction === "LONG"
+    ? candle.low <= signal.stopLoss
+    : candle.high >= signal.stopLoss;
+
+  if (stopHit) {
+    signal.status = "STOP_HIT";
+    signal.closedAt = candle.time + duration;
+    signal.closedPrice = signal.stopLoss;
+    return signal;
+  }
+
+  updateSignalProgress(
+    signal,
+    candle.close,
+    candle.time + duration
+  );
+
+  if (signal.status !== "ACTIVE") {
+    return signal;
+  }
+
+  const targets = [
+    ["TP1", signal.takeProfit1],
+    ["TP2", signal.takeProfit2],
+    ["TP3", signal.takeProfit3],
+    ["TP4", signal.takeProfit4]
+  ];
+
+  for (const [name, target] of targets) {
+    if (
+      !Number.isFinite(target) ||
+      target <= 0
+    ) {
+      continue;
     }
 
-    // Check full candle range for SL / TP.
-    // SL is checked first for conservative accounting.
+    const reached = signal.direction === "LONG"
+      ? candle.high >= target
+      : candle.low <= target;
 
-    const stopHit = signal.direction === "LONG"
-      ? candle.low <= signal.stopLoss
-      : candle.high >= signal.stopLoss;
+    if (reached) {
+      signal.targetProgress =
+        signal.targetProgress || {};
 
-    if (stopHit) {
-      signal.status = "STOP_HIT";
-      signal.closedAt = candle.time + duration;
-      signal.closedPrice = signal.stopLoss;
-      return signal;
-    }
-
-    const targets = [
-      ["TP1", signal.takeProfit1],
-      ["TP2", signal.takeProfit2],
-      ["TP3", signal.takeProfit3],
-      ["TP4", signal.takeProfit4]
-    ];
-
-    for (const [name, target] of targets) {
-      if (
-        !Number.isFinite(target) ||
-        target <= 0
-      ) {
-        continue;
+      if (!signal.targetProgress[name]) {
+        signal.targetProgress[name] = {
+          reached: true,
+          price: target,
+          time: candle.time + duration
+        };
       }
-
-      const reached = signal.direction === "LONG"
-        ? candle.high >= target
-        : candle.low <= target;
-
-      if (reached) {
-        signal.targetProgress =
-          signal.targetProgress || {};
-
-        if (!signal.targetProgress[name]) {
-          signal.targetProgress[name] = {
-            reached: true,
-            price: target,
-            time: candle.time + duration
-          };
-        }
-      }
-    }
-
-    if (signal.targetProgress?.TP2?.reached) {
-      signal.status = "TARGET_HIT";
-      signal.closedAt = candle.time + duration;
-      signal.closedPrice = signal.takeProfit2;
-      return signal;
     }
   }
+
+  if (signal.targetProgress?.TP2?.reached) {
+    signal.status = "TARGET_HIT";
+    signal.closedAt = candle.time + duration;
+    signal.closedPrice = signal.takeProfit2;
+    return signal;
+  }
+}
 
   // ========================================
   // 2. LIVE PRICE VALIDATION
   // ========================================
 
-  const currentPrice = Number(livePrice);
+// ========================================
+// 2. LIVE PRICE VALIDATION
+// ========================================
 
-  if (
-    Number.isFinite(currentPrice) &&
-    currentPrice > 0
-  ) {
-    updateSignalProgress(
-      signal,
-      currentPrice,
-      currentTimeMs
-    );
+const currentPrice = Number(livePrice);
 
-    if (signal.status !== "ACTIVE") {
-      return signal;
-    }
+if (
+  Number.isFinite(currentPrice) &&
+  currentPrice > 0
+) {
+  const liveStopHit =
+    signal.direction === "LONG"
+      ? currentPrice <= signal.stopLoss
+      : currentPrice >= signal.stopLoss;
+
+  if (liveStopHit) {
+    signal.status = "STOP_HIT";
+    signal.closedAt = currentTimeMs;
+    signal.closedPrice = signal.stopLoss;
+    return signal;
   }
+
+  updateSignalProgress(
+    signal,
+    currentPrice,
+    currentTimeMs
+  );
+
+  if (signal.status !== "ACTIVE") {
+    return signal;
+  }
+}
 
   // ========================================
   // 3. LOWER TIMEFRAME STRUCTURE VALIDATION
@@ -4992,12 +5081,16 @@ function monitorSignalEntry(
     Math.abs(currentPrice - entry) / entry;
 
   const reached = isLong
-    ? currentPrice <= entry
-    : currentPrice >= entry;
+  ? currentPrice <= entry &&
+    currentPrice >= entry * 0.995
+  : currentPrice >= entry &&
+    currentPrice <= entry * 1.005;
 
-  const missed = isLong
-    ? currentPrice >= entry * 1.005
-    : currentPrice <= entry * 0.995;
+const missed = isLong
+  ? currentPrice >= entry * 1.005 ||
+    currentPrice < entry * 0.995
+  : currentPrice <= entry * 0.995 ||
+    currentPrice > entry * 1.005;
 
   const approaching =
     distance <= 0.0015;
@@ -5779,6 +5872,26 @@ const takeProfit3 = isIndependent && plannedRisk > 0
 const takeProfit4 = isIndependent && plannedRisk > 0
   ? entry + (isLong ? 1 : -1) * plannedRisk * 4
   : normalizeTarget(signal.takeProfit4);
+  const targetLevels = [
+  takeProfit1,
+  target,
+  takeProfit3,
+  takeProfit4
+].filter(Number.isFinite);
+
+const orderedTargets = targetLevels.every(
+  (value, index, array) =>
+    index === 0 ||
+    (
+      isLong
+        ? value > array[index - 1]
+        : value < array[index - 1]
+    )
+);
+
+if (!orderedTargets) {
+  return null;
+}
   return {
     direction: signal.direction,
 
@@ -7981,7 +8094,7 @@ const bucket =
     const query = new URLSearchParams({
       granularity: String(base),
       start: new Date(bucket * 1000).toISOString(),
-      end: new Date(timestamp * 1000).toISOString()
+      end: new Date(timestampSeconds * 1000).toISOString()
     });
 
     const rows = await fetchJSON(
