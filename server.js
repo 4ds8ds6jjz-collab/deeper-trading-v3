@@ -6530,6 +6530,11 @@ if (partial) {
   }
 }
 
+} // CLOSE independentActiveTrades LOOP
+
+// ------------------------------------
+// 1. MANAGE
+
       // ------------------------------------
       // 1. MANAGE OPEN TRADE
       // ------------------------------------
@@ -6920,6 +6925,7 @@ for (const strategySignal of strategySignals) {
     capital
   );
 
+  
   if (activeTrade) {
     diagnostics.executedTrades++;
   } else {
@@ -6927,6 +6933,13 @@ for (const strategySignal of strategySignals) {
   }
 
 }
+
+// CLOSE MAIN HISTORICAL CANDLE LOOP
+}
+
+// --------------------------------------
+// 10. CLOSE REMAINING TRADE
+
     // --------------------------------------
     // 10. CLOSE REMAINING TRADE
     // --------------------------------------
