@@ -954,13 +954,37 @@ if (candleSeries) {
       throw new Error(data.error || "Candles unavailable");
     }
 
-    const candles = data.candles.map(c => ({
-      time: Number(c.time),
-      open: Number(c.open),
-      high: Number(c.high),
-      low: Number(c.low),
-      close: Number(c.close)
-    })).sort((a, b) => a.time - b.time);
+    
+const candleMap = new Map();
+
+for (const c of data.candles) {
+  const candle = {
+    time: Number(c.time),
+    open: Number(c.open),
+    high: Number(c.high),
+    low: Number(c.low),
+    close: Number(c.close)
+  };
+
+  if (
+    !Number.isFinite(candle.time) ||
+    ![candle.open, candle.high, candle.low, candle.close]
+      .every(Number.isFinite) ||
+    candle.time <= 0 ||
+    candle.high < candle.low ||
+    candle.open < candle.low ||
+    candle.open > candle.high ||
+    candle.close < candle.low ||
+    candle.close > candle.high
+  ) {
+    continue;
+  }
+
+  candleMap.set(candle.time, candle);
+}
+
+const candles = [...candleMap.values()]
+  .sort((a, b) => a.time - b.time);
 
     if (!candles.length) {
       throw new Error("No candle data");
@@ -1037,17 +1061,28 @@ candleChart.priceScale("right").applyOptions({
   autoScale: true
 });
 
-    if (!window.chartInitiallyFitted) {
+  
+if (requestId !== chartRequestId) {
+  return;
+}
+
+if (!window.chartInitiallyFitted) {
   candleChart.timeScale().fitContent();
   window.chartInitiallyFitted = true;
 }
-    loadAnalysis();
+
 requestAnimationFrame(() => {
+  if (requestId !== chartRequestId) {
+    return;
+  }
+
   candleChart.applyOptions({
     width: container.clientWidth,
     height: 350
   });
 });
+
+loadAnalysis();
 
 } catch (error) {
     container.textContent = "Chart error: " + error.message;
