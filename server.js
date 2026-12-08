@@ -3974,6 +3974,8 @@ function decide(
   candles,
   technical,
   flow,
+  price,
+  confluence,
   independentStrategies = []
 ) {
   if (
@@ -4847,13 +4849,14 @@ for (const strategy of validIndependentStrategies) {
   // ----------------------------------------
 
   let decision = decide(
+  symbol,
+  interval,
+  mode,
+  candles,
   technical,
   flow,
   price,
-  mode,
   confluence,
-  interval,
-  candles,
   independentStrategies
 );
   // ----------------------------------------
@@ -6879,15 +6882,16 @@ for (const strategySignal of strategySignals) {
         // ----------------------------------
 
         signal = decide(
-          technical,
-          historicalFlow,
-          candle.close,
-          job.mode,
-          historicalConfluence,
-          job.interval,
-          window
-        );
-      }
+  job.symbol,
+  job.interval,
+  job.mode,
+  window,
+  technical,
+  historicalFlow,
+  candle.close,
+  historicalConfluence,
+  strategySignals
+);
 
       diagnostics.evaluatedCandles++;
 
