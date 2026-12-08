@@ -3618,9 +3618,6 @@ return {
 }
 
 function buildIndependentStrategies(candles, technical) {
-
-)
-function buildIndependentStrategies(candles, technical) {
   if (
     !Array.isArray(candles) ||
     candles.length < 50 ||
