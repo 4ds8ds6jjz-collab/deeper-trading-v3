@@ -54,15 +54,6 @@ const HIGHER_TIMEFRAMES = Object.freeze({
   "1d": []
 });
 
-// Mutual entry confirmation
-const ENTRY_CONFIRMATION = Object.freeze({
-  entryTimeframes: ["5m", "1m"],
-  requireSameDirection: true,
-  allowSingleTimeframeEntry: false,
-  disagreementAction: "WAIT",
-  equalVotesAction: "WAIT"
-});
-
 // Lower timeframe validation
 const VALIDATION_TIMEFRAMES = Object.freeze({
   "5m": "1m",
@@ -299,28 +290,6 @@ function validateTimeframeConfig() {
         `Invalid validation timeframe mapping: ${timeframe}`
       );
     }
-  }
-
-  if (
-    ENTRY_CONFIRMATION.requireSameDirection !== true ||
-    ENTRY_CONFIRMATION.allowSingleTimeframeEntry !== false ||
-    !ENTRY_CONFIRMATION.entryTimeframes.every(
-      timeframe => Object.hasOwn(TIMEFRAMES, timeframe)
-    )
-  ) {
-    throw new Error(
-      "Invalid entry confirmation configuration"
-    );
-  }
-
-  if (
-    ENTRY_CONFIRMATION.entryTimeframes.length !== 2 ||
-    !ENTRY_CONFIRMATION.entryTimeframes.includes("5m") ||
-    !ENTRY_CONFIRMATION.entryTimeframes.includes("1m")
-  ) {
-    throw new Error(
-      "5m and 1m confirmation must both be enabled"
-    );
   }
 
   return true;
@@ -3623,6 +3592,8 @@ function buildIndependentStrategies(
       ...plan,
       timeframeStatus: "SETUP_DETECTED"
     });
+    }
+    
   // 1. EMA TREND
 
   if (
@@ -3677,7 +3648,7 @@ function buildIndependentStrategies(
     }
   }
   
-  // 3. MOMENTUM
+    // 3. MOMENTUM - EARLY DETECTION
 
   if (
     Number.isFinite(previous.close) &&
@@ -3688,12 +3659,12 @@ function buildIndependentStrategies(
     if (
       last.close > previous.close &&
       last.close > last.open &&
-      body >= atrValue * 0.5
+      body >= atrValue * 0.25
     ) {
       addSignal(
         "MOMENTUM",
         "LONG",
-        "Strong bullish candle momentum",
+        "Bullish momentum detected - early entry",
         65
       );
     }
@@ -3701,106 +3672,91 @@ function buildIndependentStrategies(
     if (
       last.close < previous.close &&
       last.close < last.open &&
-      body >= atrValue * 0.5
+      body >= atrValue * 0.25
     ) {
       addSignal(
         "MOMENTUM",
         "SHORT",
-        "Strong bearish candle momentum",
+        "Bearish momentum detected - early entry",
         65
       );
     }
   }
 
-  // 4. RESISTANCE BREAKOUT
+    // 4. RESISTANCE BREAKOUT - EARLY DETECTION
 
   const resistance = technical.resistance;
 
   if (
     Number.isFinite(resistance) &&
-    previous.close <= resistance &&
     price > resistance &&
-    price > last.open
+    last.close > last.open
   ) {
     addSignal(
       "RESISTANCE_BREAKOUT",
       "LONG",
-      "Price closed above resistance",
+      "Price breaking above resistance - early breakout",
       75
     );
   }
 
-  // 5. SUPPORT BREAKDOWN
+  // 5. SUPPORT BREAKDOWN - EARLY DETECTION
 
   const support = technical.support;
 
   if (
     Number.isFinite(support) &&
-    previous.close >= support &&
     price < support &&
-    price < last.open
+    last.close < last.open
   ) {
     addSignal(
       "SUPPORT_BREAKDOWN",
       "SHORT",
-      "Price closed below support",
+      "Price breaking below support - early breakdown",
       75
     );
   }
 
-  // 6. LIQUIDITY SWEEP
+    // 6. LIQUIDITY SWEEP - EARLY DETECTION
 
-  if (
-    technical.bullishSweep &&
-    last.close > last.open
-  ) {
+  if (technical.bullishSweep) {
     addSignal(
       "LIQUIDITY_SWEEP",
       "LONG",
-      "Bullish liquidity sweep with recovery",
+      "Bullish liquidity sweep detected",
       75
     );
   }
 
-  if (
-    technical.bearishSweep &&
-    last.close < last.open
-  ) {
+  if (technical.bearishSweep) {
     addSignal(
       "LIQUIDITY_SWEEP",
       "SHORT",
-      "Bearish liquidity sweep with rejection",
+      "Bearish liquidity sweep detected",
       75
     );
   }
 
-  // 7. PRICE ACTION REJECTION
+  // 7. PRICE ACTION REJECTION - EARLY DETECTION
 
-  if (
-    technical.rejection === "BULLISH" &&
-    last.close > last.open
-  ) {
+  if (technical.rejection === "BULLISH") {
     addSignal(
       "PRICE_ACTION_REJECTION",
       "LONG",
-      "Bullish price action rejection",
+      "Bullish price rejection detected",
       65
     );
   }
 
-  if (
-    technical.rejection === "BEARISH" &&
-    last.close < last.open
-  ) {
+  if (technical.rejection === "BEARISH") {
     addSignal(
       "PRICE_ACTION_REJECTION",
       "SHORT",
-      "Bearish price action rejection",
+      "Bearish price rejection detected",
       65
     );
   }
-
-  // 8. EMA PULLBACK
+    // 8. EMA PULLBACK - EARLY DETECTION
 
   if (
     Number.isFinite(ema20) &&
@@ -3813,13 +3769,12 @@ function buildIndependentStrategies(
     if (
       nearEMA &&
       price > ema20 &&
-      ema20 > ema50 &&
-      last.close > last.open
+      ema20 > ema50
     ) {
       addSignal(
         "EMA_PULLBACK",
         "LONG",
-        "Bullish pullback near EMA20",
+        "Bullish EMA20 pullback opportunity",
         65
       );
     }
@@ -3827,13 +3782,12 @@ function buildIndependentStrategies(
     if (
       nearEMA &&
       price < ema20 &&
-      ema20 < ema50 &&
-      last.close < last.open
+      ema20 < ema50
     ) {
       addSignal(
         "EMA_PULLBACK",
         "SHORT",
-        "Bearish pullback near EMA20",
+        "Bearish EMA20 pullback opportunity",
         65
       );
     }
@@ -7013,17 +6967,6 @@ const requiredIntervals = [
       );
     }
 
-    for (const interval of ["1m", "5m"]) {
-      if (
-        !historicalData[interval] ||
-        historicalData[interval].length < 60
-      ) {
-        throw new Error(
-          `Insufficient ${interval} confirmation history`
-        );
-      }
-    }
-
     for (const interval of ["1d", "4h", "1h", "15m"]) {
       if (
         !historicalData[interval] ||
@@ -7035,21 +6978,9 @@ const requiredIntervals = [
       }
     }
 
-    // Find the earliest point at which:
-    // 1. Base timeframe has 200 candles.
-    // 2. 1m and 5m both have at least 60 completed candles.
-    // 3. Higher timeframe context has enough completed history.
+      // Find earliest usable higher-timeframe context.
 
     const firstUsableTimes = [];
-
-    for (const interval of ["1m", "5m"]) {
-      const source = historicalData[interval];
-      const intervalDuration = TIMEFRAMES[interval];
-
-      firstUsableTimes.push(
-        source[59].time + intervalDuration
-      );
-    }
 
     for (const interval of ["1d", "4h", "1h", "15m"]) {
       const source = historicalData[interval];
@@ -7395,7 +7326,7 @@ const requiredIntervals = [
       // 8. INDEPENDENT STRATEGY BACKTEST
       // ========================================
 
-      if (confirmationReady && !job.strategy) {
+      if (!job.strategy) {
         for (const strategySignal of strategySignals) {
           const strategyName =
             strategySignal.strategy;
@@ -7414,13 +7345,6 @@ const requiredIntervals = [
             independentDiagnostics[strategyName];
 
           stats.evaluated++;
-
-          if (
-            strategySignal.direction !==
-            confirmation5.majorityDirection
-          ) {
-            continue;
-          }
 
           if (
             independentActiveTrades.has(strategyName)
@@ -7464,7 +7388,7 @@ const requiredIntervals = [
       // 9. CENTRAL DECISION ENGINE
       // ========================================
 
-      if (job.strategy) {
+            if (job.strategy) {
         const customSignal =
           evaluateCustomStrategy(
             window,
@@ -7472,11 +7396,9 @@ const requiredIntervals = [
           );
 
         if (
-          confirmationReady &&
           customSignal &&
           customSignal.planStatus === "READY" &&
-          customSignal.direction ===
-            confirmation5.majorityDirection
+          ["LONG", "SHORT"].includes(customSignal.direction)
         ) {
           signal = customSignal;
         }
