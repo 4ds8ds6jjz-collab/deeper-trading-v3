@@ -954,37 +954,13 @@ if (candleSeries) {
       throw new Error(data.error || "Candles unavailable");
     }
 
-    
-const candleMap = new Map();
-
-for (const c of data.candles) {
-  const candle = {
-    time: Number(c.time),
-    open: Number(c.open),
-    high: Number(c.high),
-    low: Number(c.low),
-    close: Number(c.close)
-  };
-
-  if (
-    !Number.isFinite(candle.time) ||
-    ![candle.open, candle.high, candle.low, candle.close]
-      .every(Number.isFinite) ||
-    candle.time <= 0 ||
-    candle.high < candle.low ||
-    candle.open < candle.low ||
-    candle.open > candle.high ||
-    candle.close < candle.low ||
-    candle.close > candle.high
-  ) {
-    continue;
-  }
-
-  candleMap.set(candle.time, candle);
-}
-
-const candles = [...candleMap.values()]
-  .sort((a, b) => a.time - b.time);
+    const candles = data.candles.map(c => ({
+      time: Number(c.time),
+      open: Number(c.open),
+      high: Number(c.high),
+      low: Number(c.low),
+      close: Number(c.close)
+    })).sort((a, b) => a.time - b.time);
 
     if (!candles.length) {
       throw new Error("No candle data");
@@ -1061,28 +1037,17 @@ candleChart.priceScale("right").applyOptions({
   autoScale: true
 });
 
-  
-if (requestId !== chartRequestId) {
-  return;
-}
-
-if (!window.chartInitiallyFitted) {
+    if (!window.chartInitiallyFitted) {
   candleChart.timeScale().fitContent();
   window.chartInitiallyFitted = true;
 }
-
+    loadAnalysis();
 requestAnimationFrame(() => {
-  if (requestId !== chartRequestId) {
-    return;
-  }
-
   candleChart.applyOptions({
     width: container.clientWidth,
     height: 350
   });
 });
-
-loadAnalysis();
 
 } catch (error) {
     container.textContent = "Chart error: " + error.message;
@@ -2424,46 +2389,6 @@ function sendBrowserAlert(title, message) {
     audio.play().catch(() => {});
   } catch (error) {}
 }
-let lastBrowserAlertId = Number(
-  localStorage.getItem("dtiLastBrowserAlertId") || 0
-);
-
-async function pollBrowserAlerts() {
-  try {
-    const response = await fetch(
-      "/api/alerts?after=" + lastBrowserAlertId,
-      { cache: "no-store" }
-    );
-
-    if (!response.ok) return;
-
-    const data = await response.json();
-    const alerts = data.alerts || [];
-
-    if (alerts.length === 0) return;
-
-    // Sirf latest signal
-    const latest = alerts[alerts.length - 1];
-
-    lastBrowserAlertId = latest.id;
-
-    localStorage.setItem(
-      "dtiLastBrowserAlertId",
-      String(lastBrowserAlertId)
-    );
-
-    sendBrowserAlert(
-      latest.title,
-      latest.message
-    );
-
-  } catch (error) {
-    // Retry on next poll
-  }
-}
-
-pollBrowserAlerts();
-setInterval(pollBrowserAlerts, 5000);
 </script>
 
 </body>
