@@ -3614,18 +3614,15 @@ function buildIndependentStrategies(
       return;
     }
 
-    signals.push({
+      signals.push({
       strategy,
       direction,
       reason,
       score,
       entry: price,
       ...plan,
-      timeframeStatus: "SETUP_DETECTED",
-      confirmationRequired: true
+      timeframeStatus: "SETUP_DETECTED"
     });
-  }
-
   // 1. EMA TREND
 
   if (
@@ -4151,6 +4148,7 @@ function calculateCentralStrategyVotes(signals) {
 // CENTRAL DECISION ENGINE
 // ========================================
 
+
 function decide(
   symbol,
   interval,
@@ -4163,10 +4161,7 @@ function decide(
   independentStrategies = [],
   multiTimeframeAnalysis = null
 ) {
-  const waitResponse = (
-    reason,
-    extra = {}
-  ) => ({
+  const waitResponse = (reason, extra = {}) => ({
     direction: "WAIT",
     setupType: null,
     score: null,
@@ -4183,6 +4178,8 @@ function decide(
     ...extra
   });
 
+  // 1. Essential market data validation
+
   if (
     !Object.hasOwn(SYMBOLS, symbol) ||
     !technical ||
@@ -4196,107 +4193,61 @@ function decide(
     return waitResponse("Market data unavailable");
   }
 
-  // ------------------------------------
-  // 1. Validate 5M and 1M agreement
-  // ------------------------------------
+  // 2. Collect valid independent strategy signals.
+  // One vote per unique strategy.
 
-  if (
-    !multiTimeframeAnalysis ||
-    !multiTimeframeAnalysis["5m"] ||
-    !multiTimeframeAnalysis["1m"] ||
-    multiTimeframeAnalysis["5m"].status !== "AVAILABLE" ||
-    multiTimeframeAnalysis["1m"].status !== "AVAILABLE"
-  ) {
-    return waitResponse(
-      "Mandatory 5M and 1M confirmation unavailable"
-    );
-  }
+  const seenStrategies = new Set();
 
-  const fiveMinuteDirection =
-    multiTimeframeAnalysis["5m"].majorityDirection;
+  const strategySignals = [];
 
-  const oneMinuteDirection =
-    multiTimeframeAnalysis["1m"].majorityDirection;
-
-  if (
-    !["LONG", "SHORT"].includes(fiveMinuteDirection) ||
-    !["LONG", "SHORT"].includes(oneMinuteDirection)
-  ) {
-    return waitResponse(
-      "5M or 1M has no confirmed majority direction",
-      {
-        confirmation: {
-          fiveMinuteDirection,
-          oneMinuteDirection
-        }
+  if (Array.isArray(independentStrategies)) {
+    for (const signal of independentStrategies) {
+      if (
+        !signal ||
+        !["LONG", "SHORT"].includes(signal.direction) ||
+        !Number.isFinite(signal.score) ||
+        signal.planStatus !== "READY"
+      ) {
+        continue;
       }
-    );
-  }
 
-  if (fiveMinuteDirection !== oneMinuteDirection) {
-    return waitResponse(
-      "5M and 1M direction disagreement",
-      {
-        confirmation: {
-          fiveMinuteDirection,
-          oneMinuteDirection
-        }
+      const strategyName =
+        signal.strategy || signal.type;
+
+      if (
+        !strategyName ||
+        seenStrategies.has(strategyName)
+      ) {
+        continue;
       }
-    );
+
+      seenStrategies.add(strategyName);
+
+      strategySignals.push(signal);
+    }
   }
-
-  // ------------------------------------
-  // 2. Validate independent strategies
-  // ------------------------------------
-
-  const strategySignals =
-    Array.isArray(independentStrategies)
-      ? independentStrategies.filter(signal =>
-          signal &&
-          ["LONG", "SHORT"].includes(signal.direction) &&
-          Number.isFinite(signal.score) &&
-          signal.planStatus === "READY"
-        )
-      : [];
 
   const strategyVotes =
     calculateCentralStrategyVotes(strategySignals);
 
-  if (strategyVotes.equalVotes) {
+  // Equal votes or no valid strategy signals = WAIT.
+
+  if (
+    strategyVotes.equalVotes ||
+    strategyVotes.total === 0
+  ) {
     return waitResponse(
-      "Independent strategy votes are equal",
-      {
-        strategyVotes,
-        confirmation: {
-          fiveMinuteDirection,
-          oneMinuteDirection
-        }
-      }
+      strategyVotes.total === 0
+        ? "No valid independent strategy signals"
+        : "Independent strategy votes are equal",
+      { strategyVotes }
     );
   }
 
   const majorityDirection =
     strategyVotes.majorityDirection;
 
-  if (
-    majorityDirection !== fiveMinuteDirection ||
-    majorityDirection !== oneMinuteDirection
-  ) {
-    return waitResponse(
-      "Strategy majority does not match 5M and 1M confirmation",
-      {
-        strategyVotes,
-        confirmation: {
-          fiveMinuteDirection,
-          oneMinuteDirection
-        }
-      }
-    );
-  }
-
-  // ------------------------------------
-  // 3. Build scenarios
-  // ------------------------------------
+  // 3. Build scenarios for reference.
 
   const scenarios = buildScenarios(
     technical,
@@ -4304,62 +4255,31 @@ function decide(
     candles
   );
 
-  // ------------------------------------
-  // 4. Combine technical candidates
-  //    with independent strategy signals
-  // ------------------------------------
+  // 4. Select only strategies supporting the majority.
 
-  const technicalCandidates =
-    Array.isArray(technical.candidates)
-      ? technical.candidates.filter(candidate =>
-          candidate &&
-          ["LONG", "SHORT"].includes(candidate.direction) &&
-          Number.isFinite(candidate.score)
-        )
-      : [];
-
-  const matchingTechnicalCandidates =
-    technicalCandidates
-      .filter(candidate =>
-        candidate.direction === majorityDirection
+  const candidates = strategySignals
+    .filter(signal =>
+      signal.direction === majorityDirection
+    )
+    .map(signal => ({
+      ...signal,
+      type: signal.strategy,
+      originalScore: signal.score,
+      score: Math.max(
+        0,
+        Math.min(signal.score, 100)
       )
-      .map(candidate => ({
-        ...candidate,
-        score: Math.max(
-          0,
-          Math.min(candidate.score, 100)
-        )
-      }));
-
-  const matchingStrategyCandidates =
-    strategySignals
-      .filter(signal =>
-        signal.direction === majorityDirection
-      )
-      .map(signal => ({
-        ...signal,
-        type: signal.strategy,
-        score: Math.max(
-          0,
-          Math.min(signal.score, 100)
-        )
-      }));
-
-  const candidates = [
-    ...matchingTechnicalCandidates,
-    ...matchingStrategyCandidates
-  ];
+    }));
 
   if (!candidates.length) {
     return waitResponse(
       "No valid candidate in majority direction",
-      { strategyVotes }
+      { strategyVotes, scenarios }
     );
   }
 
-  // ------------------------------------
-  // 5. Higher timeframe context
-  // ------------------------------------
+  // 5. HTF and market flow are supporting information.
+  // They cannot independently block a majority signal.
 
   const gate = multiTimeframeGate(
     confluence,
@@ -4367,33 +4287,18 @@ function decide(
     majorityDirection
   );
 
-  // ------------------------------------
-  // 6. Supporting evidence
-  // ------------------------------------
-
   for (const candidate of candidates) {
-    candidate.originalScore = candidate.score;
-
-    candidate.strategyAgreement =
-      strategyVotes.bullish +
-      strategyVotes.bearish;
-
     candidate.higherTimeframeContext =
       gate.context;
 
     candidate.higherTimeframeAligned =
       gate.aligned;
 
-    // HTF alignment supports but does not
-    // automatically block counter-trend setups.
-
     if (gate.aligned) {
       candidate.score += 5;
     } else {
       candidate.score -= 3;
     }
-
-    // Market flow is supporting evidence only.
 
     if (
       flow?.status === "AVAILABLE" &&
@@ -4409,22 +4314,10 @@ function decide(
           flow.bias === "BEARISH"
         );
 
-      const opposed =
-        (
-          candidate.direction === "LONG" &&
-          flow.bias === "BEARISH"
-        ) ||
-        (
-          candidate.direction === "SHORT" &&
-          flow.bias === "BULLISH"
-        );
-
       if (aligned) {
         candidate.score += 5;
-      }
-
-      if (opposed) {
-        candidate.score -= 10;
+      } else {
+        candidate.score -= 5;
       }
     }
 
@@ -4440,57 +4333,10 @@ function decide(
 
   const best = candidates[0];
 
-  // ------------------------------------
-  // 7. Confidence classification
-  // ------------------------------------
+  // 6. No arbitrary 70/80 score threshold.
+  // Majority direction determines the trade side.
 
-  const threshold =
-    mode === "BEST_SETUP" ? 80 : 70;
-
-  if (!best || best.score < threshold) {
-    return waitResponse(
-      "Candidate below confirmation threshold",
-      {
-        strategyVotes,
-        confirmation: {
-          fiveMinuteDirection,
-          oneMinuteDirection
-        },
-        scenarios
-      }
-    );
-  }
-
-  // ------------------------------------
-  // 8. Prevent late entries
-  // ------------------------------------
-
-  const referencePrice =
-    Number.isFinite(technical.price)
-      ? technical.price
-      : price;
-
-  const distance = Math.abs(
-    price - referencePrice
-  );
-
-  if (distance > technical.atr * 0.75) {
-    return waitResponse(
-      "Price moved too far from confirmation",
-      {
-        strategyVotes,
-        confirmation: {
-          fiveMinuteDirection,
-          oneMinuteDirection
-        },
-        scenarios
-      }
-    );
-  }
-
-  // ------------------------------------
-  // 9. Generate structural trade levels
-  // ------------------------------------
+  // 7. Generate immediate plan at current market price.
 
   const levels = createLevels(
     majorityDirection,
@@ -4503,16 +4349,70 @@ function decide(
   if (!levels) {
     return waitResponse(
       "Risk conditions are not acceptable",
-      {
-        strategyVotes,
-        confirmation: {
-          fiveMinuteDirection,
-          oneMinuteDirection
-        },
-        scenarios
-      }
+      { strategyVotes, scenarios }
     );
   }
+
+  // 8. Essential SL and TP validation.
+
+  const validLevels =
+    majorityDirection === "LONG"
+      ? levels.stopLoss < levels.entry &&
+        levels.takeProfit1 > levels.entry &&
+        levels.takeProfit2 > levels.takeProfit1 &&
+        levels.takeProfit3 > levels.takeProfit2 &&
+        levels.takeProfit4 > levels.takeProfit3
+      : levels.stopLoss > levels.entry &&
+        levels.takeProfit1 < levels.entry &&
+        levels.takeProfit2 < levels.takeProfit1 &&
+        levels.takeProfit3 < levels.takeProfit2 &&
+        levels.takeProfit4 < levels.takeProfit3;
+
+  if (!validLevels) {
+    return waitResponse(
+      "Invalid stop-loss or target ordering",
+      { strategyVotes, scenarios }
+    );
+  }
+
+  // 9. Return ONE final majority-based trade plan.
+
+  return {
+    direction: majorityDirection,
+
+    setupType:
+      best.type ||
+      best.strategy ||
+      "TECHNICAL_SETUP",
+
+    score: best.score,
+
+    reason:
+      `${strategyVotes.bullish} LONG votes vs ` +
+      `${strategyVotes.bearish} SHORT votes. ` +
+      `Majority: ${majorityDirection}. ` +
+      (best.reason || "Independent strategy majority"),
+
+    higherTimeframeContext: gate.context,
+    higherTimeframeAligned: gate.aligned,
+
+    strategyVotes,
+
+    confidence:
+      best.score >= 85
+        ? "STRONG"
+        : best.score >= 65
+          ? "MIDDLE"
+          : "EARLY",
+
+    planStatus: "READY",
+    entryType: "IMMEDIATE_MARKET_PLAN",
+
+    ...levels,
+
+    scenarios
+  };
+}
 
   // ------------------------------------
   // 10. Final directional validation
@@ -5342,15 +5242,6 @@ async function analyzeMarket(
   const multiTimeframeAnalysis =
     await buildMultiTimeframeAnalysis(symbol);
 
-  if (
-    !multiTimeframeAnalysis ||
-    !multiTimeframeAnalysis["5m"] ||
-    !multiTimeframeAnalysis["1m"]
-  ) {
-    throw new Error(
-      "Required 5m and 1m analysis is unavailable"
-    );
-  }
 
   const confluence =
     buildConfluenceSummary(
