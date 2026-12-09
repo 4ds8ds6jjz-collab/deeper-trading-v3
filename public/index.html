@@ -463,7 +463,20 @@
   </div>
 
 </div>
+<!-- FINAL STRATEGY ATTRIBUTION -->
+<div id="strategyAttribution"
+     style="background:#101c2d;border:1px solid #26364c;border-radius:12px;padding:14px;margin:16px 0;">
 
+  <h3 style="margin:0 0 8px;">🎯 Strategy Contribution</h3>
+
+  <p style="font-size:12px;color:#94a3b8;margin:0 0 12px;">
+    Shows which independent strategies supported or opposed the final trade.
+  </p>
+
+  <div id="strategyAttributionList">
+    Waiting for analysis...
+  </div>
+</div>
   <p id="tradeNote" class="muted"></p>
 
   <button onclick="loadAnalysis()">Refresh Analysis</button>
@@ -1206,7 +1219,87 @@ if (fiveData?.status !== "AVAILABLE") {
   timeframeBox.textContent =
     "API response does not contain confluence data.";
 }
+// ========================================
+// STRATEGY CONTRIBUTION RENDERER
+// ========================================
 
+const strategyAttributionList =
+  document.getElementById("strategyAttributionList");
+
+const strategyBreakdown =
+  Array.isArray(data.strategyBreakdown)
+    ? data.strategyBreakdown
+    : [];
+
+if (strategyAttributionList) {
+  strategyAttributionList.replaceChildren();
+
+  if (strategyBreakdown.length === 0) {
+    strategyAttributionList.textContent =
+      "Strategy breakdown not available in API response.";
+  } else {
+    for (const strategy of strategyBreakdown) {
+      const row = document.createElement("div");
+
+      const selected = strategy.selectedForPlan;
+      const supported = strategy.contributed;
+      const noSetup = strategy.status === "NO_SETUP";
+
+      const color = selected
+        ? "#38bdf8"
+        : supported
+          ? "#4ade80"
+          : strategy.direction === "SHORT"
+            ? "#fb7185"
+            : "#94a3b8";
+
+      const role = selected
+        ? "SELECTED FOR TRADE PLAN"
+        : supported
+          ? "SUPPORTED FINAL DIRECTION"
+          : strategy.status === "OPPOSED_FINAL"
+            ? "OPPOSED FINAL DIRECTION"
+            : strategy.status === "SIGNAL_READY"
+              ? "SIGNAL READY"
+              : "NO SETUP";
+
+      row.style.cssText =
+        "padding:10px;margin-bottom:8px;background:#172235;border:1px solid #26364c;border-left:3px solid " +
+        color + ";border-radius:8px;";
+
+      const heading = document.createElement("div");
+      heading.style.cssText =
+        "display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;";
+
+      const name = document.createElement("strong");
+      name.textContent = strategy.strategy || "Unknown Strategy";
+
+      const direction = document.createElement("strong");
+      direction.textContent =
+        noSetup ? "NO SETUP" : (strategy.direction || "WAIT");
+      direction.style.color = color;
+
+      heading.append(name, direction);
+
+      const status = document.createElement("div");
+      status.textContent = role;
+      status.style.cssText =
+        "font-size:10px;font-weight:700;color:" + color +
+        ";margin-top:5px;";
+
+      const details = document.createElement("div");
+      details.style.cssText =
+        "font-size:12px;color:#cbd5e1;margin-top:5px;line-height:1.5;";
+
+      details.textContent =
+        "Score: " + (strategy.score ?? "—") +
+        " · " + (strategy.reason || "No reason provided");
+
+      row.append(heading, status, details);
+      strategyAttributionList.appendChild(row);
+    }
+  }
+}
         const format = value =>
           Number.isFinite(Number(value)) && value != null
             ? "$" + Number(value).toLocaleString("en-US", {
