@@ -796,12 +796,12 @@ function updateTradeLines(data) {
     }
   }
 
-  const levels = [
-    { price: plan.entry, title: "ENTRY", color: "#38bdf8" },
-    { price: plan.stopLoss, title: "STOP LOSS", color: "#ef4444" },
-    { price: plan.takeProfit1, title: "TP1", color: "#22c55e" },
-    { price: plan.takeProfit2, title: "TP2", color: "#16a34a" }
-  ];
+const levels = [
+  { price: plan.entry, title: "ENTRY", color: "#38bdf8" },
+  { price: plan.stopLoss, title: "STOP LOSS", color: "#ef4444" },
+  { price: plan.takeProfit1, title: "TP1", color: "#22c55e" },
+  { price: plan.takeProfit2, title: "TP2", color: "#16a34a" }
+];
 
   levels.forEach(level => {
     const price = Number(level.price);
@@ -820,31 +820,7 @@ function updateTradeLines(data) {
     }
   });
 }
-function getPendingPlan(data) {
-  if (data.direction !== "WAIT") {
-    return null;
-  }
 
-  if (data.livePriceAvailable !== true) {
-    return null;
-  }
-
-  const plan = data.potentialSetup;
-
-  if (!plan) {
-    return null;
-  }
-
-  if (!["BUY", "SELL"].includes(plan.direction)) {
-    return null;
-  }
-
-  if (Number(plan.expiresAt) <= Date.now() / 1000) {
-    return null;
-  }
-
-  return plan;
-}
 function updateTradeLines(data) {
   if (!candleSeries) return;
 
@@ -853,10 +829,7 @@ function updateTradeLines(data) {
   });
   tradePriceLines = [];
 
-  
-const pendingPlan = getPendingPlan(data);
-
-const plan = pendingPlan || data;
+const plan = data;
 
 if (plan.entry != null &&
     plan.stopLoss != null &&
@@ -1206,25 +1179,20 @@ if (confluence) {
       : "#4ade80";
 
   const fiveData = data.multiTimeframeAnalysis?.["5m"];
-  const fiveStrategies = fiveData?.strategies || [];
+const fiveStrategies = fiveData?.strategies || [];
 
-  if (fiveData?.status !== "AVAILABLE") {
-    fiveMinute.textContent = "DATA UNAVAILABLE";
-    fiveMinute.style.color = "#94a3b8";
-  } else if (fiveStrategies.length === 0) {
-    fiveMinute.textContent = "No setup detected";
-    fiveMinute.style.color = "#94a3b8";
-  } else {
-    const pending = fiveStrategies.some(
-      s => s.confirmationRequired === true
-    );
+if (fiveData?.status !== "AVAILABLE") {
+  fiveMinute.textContent = "DATA UNAVAILABLE";
+  fiveMinute.style.color = "#94a3b8";
+} else if (fiveStrategies.length === 0) {
+  fiveMinute.textContent = "No strategy signal";
+  fiveMinute.style.color = "#94a3b8";
+} else {
+  fiveMinute.textContent =
+    fiveStrategies.length + " independent strategy signal(s) detected";
 
-    fiveMinute.textContent = pending
-      ? "Setup detected · Confirmation pending"
-      : "Strategy signal detected · Trigger not verified";
-
-    fiveMinute.style.color = "#facc15";
-  }
+  fiveMinute.style.color = "#4ade80";
+}
 
   const timeframeOrder = ["1d", "4h", "1h", "15m", "5m"];
 
@@ -1300,47 +1268,27 @@ const setupDetails = document.getElementById("setupDetails");
 const selectedPlan =
   ["BUY", "SELL"].includes(data.direction)
     ? data
-    : getPendingPlan(data);
+    : null;
 if (selectedPlan) {
   plansBox.style.display = "block";
 
   
 const isBuy = selectedPlan.direction === "BUY";
-const isPending = data.direction === "WAIT";
-activeSetupExpiry = isPending
-  ? Number(selectedPlan.expiresAt) || null
-  : null;
-
+activeSetupExpiry = null;
 updateSetupExpiry();
-setupTitle.textContent = isPending
-  ? "⏳ " + (isBuy ? "POTENTIAL BUY SETUP" : "POTENTIAL SELL SETUP")
-  : isBuy ? "🟢 BUY SETUP" : "🔴 SELL SETUP";
 
-setupSummary.textContent = isPending
-  ? (
-      selectedPlan.status === "ENTRY_ZONE_REACHED"
-        ? "🎯 Entry zone reached · Wait for candle confirmation."
-        : "⏳ Distance to entry zone: " +
-          format(selectedPlan.distanceToZone) +
-          " (" +
-          Number(selectedPlan.distancePercent).toFixed(2) +
-          "%)"
-    ) + " · Do not enter yet."
-  : (data.reason || "Trade setup identified.");
+setupTitle.textContent =
+  isBuy ? "🟢 BUY SETUP" : "🔴 SELL SETUP";
+
+setupSummary.textContent =
+  data.reason || "Majority strategy trade plan generated.";
+
 setupEntry.textContent =
-  isPending &&
-  selectedPlan.entryZoneLow != null &&
-  selectedPlan.entryZoneHigh != null
-    ? (isBuy ? "Buy Zone: " : "Sell Zone: ") +
-      format(selectedPlan.entryZoneLow) +
-      " – " +
-      format(selectedPlan.entryZoneHigh)
-    : (isBuy ? "Buy near " : "Sell near ") +
-      format(selectedPlan.entry);
-setupEntry.style.color = isPending
-  ? "#facc15"
-  : isBuy ? "#4ade80" : "#fb7185";
+  (isBuy ? "Buy near " : "Sell near ") +
+  format(selectedPlan.entry);
 
+setupEntry.style.color =
+  isBuy ? "#4ade80" : "#fb7185";
   
 setupCondition.textContent =
   data.reason ||
@@ -1427,17 +1375,15 @@ document.getElementById("riskReward").textContent =
 document.getElementById("tradeReason").textContent =
   biasText + " | " +
   (
-    selectedPlan && data.direction === "WAIT"
-      ? "Potential opportunity — confirmation pending."
-      : data.direction !== "WAIT"
-        ? "Technical trade candidate."
-        : data.isSidewaysMarket
-          ? "Sideways market — no valid setup."
-          : "No confirmed entry signal."
+    data.direction !== "WAIT"
+      ? "Majority strategy trade candidate."
+      : data.isSidewaysMarket
+        ? "Sideways market — no valid setup."
+        : "No strategy majority yet."
   );
 
         document.getElementById("tradeNote").textContent =
-          data.note || "Indicative setup only. Not a confirmed trade.";
+          data.note || "Majority-vote trade plan. Manual execution only; verify risk before entry."
      const qualityEl = document.getElementById("signalQuality");
 
 if (qualityEl) {
@@ -1493,49 +1439,23 @@ if (score != null && Number.isFinite(Number(score))) {
 const breakoutEl = document.getElementById("breakoutStatus");
 
 if (breakoutEl) {
-
-  const pending = getPendingPlan(data);
-
   if (data.direction === "BUY") {
-
     breakoutEl.textContent =
-      "🟢 BUY SETUP · " +
-      (data.setupStatus || "CANDIDATE");
-
+      "🟢 BUY SETUP · " + (data.setupStatus || "CANDIDATE");
     breakoutEl.style.color = "#4ade80";
 
   } else if (data.direction === "SELL") {
-
     breakoutEl.textContent =
-      "🔴 SELL SETUP · " +
-      (data.setupStatus || "CANDIDATE");
-
+      "🔴 SELL SETUP · " + (data.setupStatus || "CANDIDATE");
     breakoutEl.style.color = "#fb7185";
 
-} else if (pending) {
-
-    breakoutEl.textContent =
-      pending.status === "ENTRY_ZONE_REACHED"
-        ? "🎯 ENTRY ZONE REACHED · WAIT FOR CONFIRMATION"
-        : "⏳ " + pending.direction +
-          " OPPORTUNITY · WAIT FOR ENTRY ZONE";
-
-    breakoutEl.style.color = "#facc15";
-
   } else if (data.isSidewaysMarket) {
-
-    breakoutEl.textContent =
-      "⏳ SIDEWAYS MARKET · NO VALID SETUP";
-
+    breakoutEl.textContent = "⏳ SIDEWAYS MARKET · NO VALID SETUP";
     breakoutEl.style.color = "#facc15";
 
   } else {
-
-    breakoutEl.textContent =
-      "⏳ WAIT · No clear direction";
-
+    breakoutEl.textContent = "⏳ WAIT · No strategy majority yet";
     breakoutEl.style.color = "#94a3b8";
-
   }
 }
 updateTradeLines(data);
