@@ -2243,38 +2243,6 @@ const PENDING_SETUP_CONFIG = Object.freeze({
 function riskRound(value) {
   return Number(Number(value).toFixed(6));
 }
-
-
-  const swings = findSwings(
-    candles.slice(0, -1),
-    PENDING_SETUP_CONFIG.swingStrength
-  );
-
-  const source = direction === "LONG"
-    ? swings.highs
-    : swings.lows;
-
-  return source
-    .map(s => s.price)
-    .filter(price =>
-      Number.isFinite(price) &&
-      (
-        direction === "LONG"
-          ? price > entry
-          : price < entry
-      )
-    )
-    .sort((a, b) =>
-      direction === "LONG" ? a - b : b - a
-    )
-    .filter((price, index, array) =>
-      index === 0 ||
-      Math.abs(price - array[index - 1]) >
-        Math.abs(entry) * 0.0005
-    );
-}
-
-
 function createLevels(
   direction,
   entry,
