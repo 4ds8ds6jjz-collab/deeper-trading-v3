@@ -2970,6 +2970,104 @@ function buildIndependentStrategies(
   return signals;
 }
 
+// ========================================
+// STRATEGY BREAKDOWN / ATTRIBUTION
+// ========================================
+
+function buildStrategyBreakdown(
+  independentStrategies = [],
+  decision = {},
+  activeSignal = null
+) {
+  const strategyNames = [
+    "EMA_TREND",
+    "RSI_REVERSAL",
+    "MOMENTUM",
+    "RESISTANCE_BREAKOUT",
+    "SUPPORT_BREAKDOWN",
+    "LIQUIDITY_SWEEP",
+    "PRICE_ACTION_REJECTION",
+    "EMA_PULLBACK"
+  ];
+
+  const uniqueSignals = new Map();
+
+  for (const signal of independentStrategies) {
+    if (
+      !signal ||
+      !["LONG", "SHORT"].includes(signal.direction) ||
+      !Number.isFinite(signal.score) ||
+      signal.planStatus !== "READY"
+    ) {
+      continue;
+    }
+
+    const name = signal.strategy || signal.type;
+
+    if (!name || uniqueSignals.has(name)) {
+      continue;
+    }
+
+    uniqueSignals.set(name, signal);
+  }
+
+  return strategyNames.map(strategy => {
+    const signal = uniqueSignals.get(strategy);
+
+    if (!signal) {
+      return {
+        strategy,
+        status: "NO_SETUP",
+        direction: "WAIT",
+        score: null,
+        reason: "No valid setup detected",
+        contributed: false,
+        selectedForPlan: false
+      };
+    }
+
+    const activeTradeControls =
+      Boolean(activeSignal);
+
+    const sameDirection =
+      !activeTradeControls &&
+      decision.direction !== "WAIT" &&
+      signal.direction === decision.direction;
+
+    const selectedForPlan =
+      sameDirection &&
+      decision.setupType === strategy;
+
+    return {
+      strategy,
+      status: activeTradeControls
+        ? "SIGNAL_READY"
+        : sameDirection
+          ? "VOTED_FOR_FINAL"
+          : decision.direction === "WAIT"
+            ? "SIGNAL_READY"
+            : "OPPOSED_FINAL",
+
+      direction: signal.direction,
+      score: signal.score,
+      reason: signal.reason,
+
+      contributed: sameDirection,
+      selectedForPlan,
+
+      role: activeTradeControls
+        ? "ACTIVE_SIGNAL_CONTROLS_TRADE"
+        : selectedForPlan
+          ? "SELECTED_FOR_TRADE_PLAN"
+          : sameDirection
+            ? "SUPPORTED_FINAL_DIRECTION"
+            : decision.direction === "WAIT"
+              ? "NO_FINAL_TRADE"
+              : "OPPOSED_FINAL_DIRECTION"
+    };
+  });
+}
+
 
 // ========================================
 // MULTI-TIMEFRAME ANALYSIS
@@ -4495,9 +4593,15 @@ async function analyzeMarket(
     ...decision,
 
     independentStrategies:
-      validIndependentStrategies,
+  validIndependentStrategies,
 
-    multiTimeframeAnalysis,
+strategyBreakdown: buildStrategyBreakdown(
+  validIndependentStrategies,
+  decision,
+  activeSignal
+),
+
+multiTimeframeAnalysis,
 
     confluence,
 
