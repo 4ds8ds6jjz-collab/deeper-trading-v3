@@ -843,21 +843,7 @@ if (plan.entry != null &&
 }
 
 const levels = [
-{
-  price: plan.entry,
-  title: pendingPlan ? "PLANNED ENTRY" : "ENTRY",
-  color: "#38bdf8"
-},
-{
-  price: pendingPlan?.entryZoneHigh,
-  title: "ZONE HIGH",
-  color: "#facc15"
-},
-{
-  price: pendingPlan?.entryZoneLow,
-  title: "ZONE LOW",
-  color: "#facc15"
-},
+  { price: plan.entry, title: "ENTRY", color: "#38bdf8" },
   { price: plan.stopLoss, title: "STOP LOSS", color: "#ef4444" },
   { price: plan.takeProfit1, title: "TP1", color: "#22c55e" },
   { price: plan.takeProfit2, title: "TP2", color: "#16a34a" }
