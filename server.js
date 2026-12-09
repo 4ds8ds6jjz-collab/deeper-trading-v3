@@ -1570,7 +1570,6 @@ function technicalAnalysis(candles, htfBias = "UNAVAILABLE") {
       type,
       score,
       reason,
-      requiresConfirmation: true,
       htfAlignment: "UNAVAILABLE"
     });
   }
@@ -5191,13 +5190,6 @@ async function analyzeMarket(
     );
 
   // ----------------------------------------
-  // 6. PENDING SETUP ENGINE
-  // ----------------------------------------
-
-  const pendingSetupsForSymbol =
-    await updatePendingSetupEngine(symbol);
-
-  // ----------------------------------------
   // 7. UPDATE EXISTING SIGNALS
   // ----------------------------------------
 
@@ -5417,7 +5409,7 @@ async function analyzeMarket(
 
     potentialSetup,
 
-    pendingSetups: pendingSetupsForSymbol,
+    pendingSetups: [],
 
     lanes: {
       technical,
@@ -8812,9 +8804,9 @@ function compatibleAnalysis(result) {
 
     // A candidate is not automatically a confirmed entry.
     setupStatus:
-      direction === "WAIT"
-        ? "AWAITING_CONFIRMATION"
-        : "CANDIDATE",
+  direction === "WAIT"
+    ? "NO_MAJORITY"
+    : "TRADE_PLAN_READY",
 
     analysisPrice:
       priceAvailable
@@ -8888,7 +8880,7 @@ function compatibleAnalysis(result) {
         ? "BULLISH BREAKOUT"
         : technical.bearishBOS
           ? "BEARISH BREAKDOWN"
-          : "AWAITING CONFIRMATION",
+          : "NO BREAKOUT DETECTED",
 
     longPlan: legacyPlan(longPlan),
 
@@ -8901,7 +8893,7 @@ function compatibleAnalysis(result) {
 
     note:
       "Technical confidence is not a verified winning probability. " +
-      "Candidate setups require entry confirmation."
+   "Majority-vote trade plan. Manual execution only; verify risk before entry."
   };
 }
 
