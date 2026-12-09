@@ -378,7 +378,14 @@
     <div style="color:#94a3b8;font-size:10px;margin-bottom:6px;">TP2</div>
     <strong id="target2" style="color:#4ade80;font-size:clamp(9px,2.4vw,13px);white-space:nowrap;">—</strong>
   </div>
+<div style="background:#172235;border:1px solid #26364c;border-radius:9px;padding:10px 3px;text-align:center;min-width:0;">
+  <div style="color:#94a3b8;font-size:10px;margin-bottom:6px;">TP3</div>
+  <strong id="target3" style="color:#4ade80;font-size:clamp(9px,2.4vw,13px);white-space:nowrap;">—</strong>
+</div>
 
+<div style="background:#172235;border:1px solid #26364c;border-radius:9px;padding:10px 3px;text-align:center;min-width:0;">
+  <div style="color:#94a3b8;font-size:10px;margin-bottom:6px;">TP4</div>
+  <strong id="target4" style="color:#4ade80;font-size:clamp(9px,2.4vw,13px);white-space:nowrap;">—</strong>
 </div>
 
 <div style="display:flex;justify-content:space-between;align-items:center;background:#172235;border:1px solid #26364c;border-radius:9px;padding:12px;margin-bottom:12px;">
@@ -710,7 +717,7 @@ function drawTradeZones(plan) {
 
   const entry = Number(plan.entry);
   const sl = Number(plan.stopLoss);
-  const tp = Number(plan.takeProfit2);
+  const tp = Number(plan.takeProfit4);
 
   if (![entry, sl, tp].every(Number.isFinite)) return;
 
@@ -785,7 +792,7 @@ function updateTradeLines(data) {
   if (
     plan.entry != null &&
     plan.stopLoss != null &&
-    plan.takeProfit2 != null
+    plan.takeProfit4 != null
   ) {
     drawTradeZones(plan);
   } else {
@@ -800,7 +807,9 @@ const levels = [
   { price: plan.entry, title: "ENTRY", color: "#38bdf8" },
   { price: plan.stopLoss, title: "STOP LOSS", color: "#ef4444" },
   { price: plan.takeProfit1, title: "TP1", color: "#22c55e" },
-  { price: plan.takeProfit2, title: "TP2", color: "#16a34a" }
+{ price: plan.takeProfit2, title: "TP2", color: "#16a34a" },
+{ price: plan.takeProfit3, title: "TP3", color: "#15803d" },
+{ price: plan.takeProfit4, title: "TP4", color: "#166534" }
 ];
 
   levels.forEach(level => {
@@ -1017,7 +1026,15 @@ async function loadAnalysis(mode = analysisMode) {
       directionEl.textContent = "Analyzing market...";
       directionEl.style.color = "#f1f5f9";
 
-      const ids = ["entry", "stopLoss", "target1", "target2", "riskReward"];
+      const ids = [
+  "entry",
+  "stopLoss",
+  "target1",
+  "target2",
+  "target3",
+  "target4",
+  "riskReward"
+];
       ids.forEach(id => {
         document.getElementById(id).textContent = "—";
       });
@@ -1239,6 +1256,8 @@ setupDetails.innerHTML = `
   <p>🛑 Stop Loss: ${format(selectedPlan.stopLoss)}</p>
   <p>🎯 Target 1: ${format(selectedPlan.takeProfit1)}</p>
   <p>🎯 Target 2: ${format(selectedPlan.takeProfit2)}</p>
+  <p>🎯 Target 3: ${format(selectedPlan.takeProfit3)}</p>
+<p>🎯 Target 4: ${format(selectedPlan.takeProfit4)}</p>
   <hr style="border:0;border-top:1px solid #334155;margin:12px 0;">
   <p>📊 Market Structure: ${data.marketStructure || "UNKNOWN"}</p>
   <p>EMA 9: ${format(data.ema9)}</p>
@@ -1288,11 +1307,15 @@ document.getElementById("target1").textContent =
 
 document.getElementById("target2").textContent =
   format(displayPlan.takeProfit2);
+document.getElementById("target3").textContent =
+  format(displayPlan.takeProfit3);
 
+document.getElementById("target4").textContent =
+  format(displayPlan.takeProfit4);
         
 const entryPrice = Number(displayPlan.entry);
 const slPrice = Number(displayPlan.stopLoss);
-const tpPrice = Number(displayPlan.takeProfit2);
+const tpPrice = Number(displayPlan.takeProfit4);
 
 const risk = Math.abs(entryPrice - slPrice);
 const reward = tpPrice > entryPrice && slPrice < entryPrice
@@ -1304,7 +1327,7 @@ const reward = tpPrice > entryPrice && slPrice < entryPrice
 document.getElementById("riskReward").textContent =
   displayPlan.entry != null &&
   displayPlan.stopLoss != null &&
-  displayPlan.takeProfit2 != null &&
+  displayPlan.takeProfit4 != null &&
   Number.isFinite(risk) &&
   Number.isFinite(reward) &&
   risk > 0
