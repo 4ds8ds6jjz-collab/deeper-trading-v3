@@ -5174,10 +5174,9 @@ async function analyzeMarket(
         )
       : [];
 
-  // Do not register independent strategies here.
-  // They must first pass the central decision engine,
-  // including mandatory 5m + 1m confirmation.
-
+    // Independent strategies are evaluated separately.
+  // The central decision engine combines valid strategy votes
+  // and produces one final trade plan.
   // ----------------------------------------
   // 5. MULTI-TIMEFRAME INTELLIGENCE
   // ----------------------------------------
@@ -6900,9 +6899,8 @@ async function runBacktest(job) {
       Math.ceil(Number(job.days) * 86400 / duration) + 250
     );
 
-    // Fixed confirmation/context timeframes are always
-    // included because 5m and 1m confirmation is mandatory.
-    
+   // Higher-timeframe context is used for analysis.
+// 5m and 1m confirmation is not mandatory.
 const requiredIntervals = [
   ...new Set([
     job.interval,
@@ -7290,21 +7288,6 @@ const requiredIntervals = [
           analysisTime
         );
 
-      const confirmation5 =
-        multiTimeframeAnalysis["5m"];
-
-      const confirmation1 =
-        multiTimeframeAnalysis["1m"];
-
-      const confirmationReady =
-        confirmation5?.status === "AVAILABLE" &&
-        confirmation1?.status === "AVAILABLE" &&
-        ["LONG", "SHORT"].includes(
-          confirmation5.majorityDirection
-        ) &&
-        confirmation5.majorityDirection ===
-          confirmation1.majorityDirection;
-
       // ========================================
       // 7. CUSTOM STRATEGY OR NORMAL ANALYSIS
       // ========================================
@@ -7388,7 +7371,7 @@ const requiredIntervals = [
       // 9. CENTRAL DECISION ENGINE
       // ========================================
 
-            if (job.strategy) {
+       if (job.strategy) {
         const customSignal =
           evaluateCustomStrategy(
             window,
@@ -7615,7 +7598,6 @@ const requiredIntervals = [
       note:
         "Historical technical replay using completed candles. " +
         "Trades execute on the next candle open. " +
-        "Both 5m and 1m directional confirmation are mandatory. " +
         "TP1, TP2 and TP3 close 25% each; TP4 closes the remainder. " +
         "Same-candle stop/target ambiguity uses conservative " +
         "stop-first execution. Historical flow, news and macro " +
