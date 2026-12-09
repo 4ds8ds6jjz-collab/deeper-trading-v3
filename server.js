@@ -3654,26 +3654,29 @@ function buildIndependentStrategies(
     }
   }
 
-  // 2. RSI REVERSAL
-  // RSI extreme alone is not counted as a confirmed signal.
+   // 2. RSI REVERSAL - IMMEDIATE SIGNAL
 
-  if (
-    Number.isFinite(rsiValue) &&
-    Number.isFinite(previous.close)
-  ) {
-    if (
-      rsiValue <= 30 &&
-      last.close > last.open &&
-      last.close > previous.close
-    ) {
+  if (Number.isFinite(rsiValue)) {
+
+    if (rsiValue <= 30) {
       addSignal(
         "RSI_REVERSAL",
         "LONG",
-        "Oversold RSI with bullish candle confirmation",
+        "RSI oversold - early bullish reversal opportunity",
         65
       );
     }
 
+    if (rsiValue >= 70) {
+      addSignal(
+        "RSI_REVERSAL",
+        "SHORT",
+        "RSI overbought - early bearish reversal opportunity",
+        65
+      );
+    }
+  }
+  
     if (
       rsiValue >= 70 &&
       last.close < last.open &&
