@@ -3677,20 +3677,6 @@ function buildIndependentStrategies(
     }
   }
   
-    if (
-      rsiValue >= 70 &&
-      last.close < last.open &&
-      last.close < previous.close
-    ) {
-      addSignal(
-        "RSI_REVERSAL",
-        "SHORT",
-        "Overbought RSI with bearish candle confirmation",
-        65
-      );
-    }
-  }
-
   // 3. MOMENTUM
 
   if (
