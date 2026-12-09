@@ -118,8 +118,6 @@ const cacheInflight = new Map();
 // ========================================
 
 const signals = new Map();
-const pendingSetups = new Map();
-const pendingAlertState = new Map();
 
 // Independent strategy signal tracking
 const strategySignals = new Map();
